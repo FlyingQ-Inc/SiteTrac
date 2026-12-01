@@ -175,6 +175,56 @@ export function detectDocumentKind(filename: string): DocumentKind {
   return 'other';
 }
 
+export async function moveExpensesToSiteDb(
+  expenseIds: string[],
+  targetSiteId: string,
+  database: SiteTracDB = db,
+): Promise<number> {
+  if (!targetSiteId || expenseIds.length === 0) return 0;
+  const ts = nowIso();
+  let moved = 0;
+
+  await database.transaction('rw', [database.expenses, database.documents], async () => {
+    const updatedExpenses: Expense[] = [];
+    const updatedDocs: DocumentRecord[] = [];
+
+    for (const id of expenseIds) {
+      const exp = await database.expenses.get(id);
+      if (!exp || exp.deletedAt) continue;
+
+      const next: Expense = {
+        ...exp,
+        siteTripId: targetSiteId,
+        reviewStatus: 'confirmed',
+        updatedAt: ts,
+      };
+      delete next.reviewReason;
+      updatedExpenses.push(next);
+
+      if (exp.receiptDocumentId) {
+        const doc = await database.documents.get(exp.receiptDocumentId);
+        if (doc && !doc.deletedAt) {
+          updatedDocs.push({
+            ...doc,
+            siteTripId: targetSiteId,
+            updatedAt: ts,
+          });
+        }
+      }
+    }
+
+    if (updatedExpenses.length > 0) {
+      await database.expenses.bulkPut(updatedExpenses);
+      moved = updatedExpenses.length;
+    }
+    if (updatedDocs.length > 0) {
+      await database.documents.bulkPut(updatedDocs);
+    }
+  });
+
+  return moved;
+}
+
 export async function softDeleteSiteTrip(
   siteTripId: string,
   database: SiteTracDB = db,

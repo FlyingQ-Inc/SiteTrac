@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { SiteTracDB } from '../src/db/database';
+import { moveExpensesToSiteDb, SiteTracDB } from '../src/db/database';
 import {
   extractTextFromKeepExport,
   parseEmailDeterministic,
@@ -402,5 +402,27 @@ describe('SiteTrac parser & reconciliation engine', () => {
     expect(unmatched.siteTrip).toBeUndefined();
     expect(unmatched.flaggedExpenses[0].siteTripId).toBe(UNCLASSIFIED_SITE_ID);
     expect(unmatched.flaggedExpenses[0].reviewStatus).toBe('needs_review');
+
+    // Moving unclassified receipt into a real Work Site via moveExpensesToSiteDb
+    await testDb.siteTrips.put({
+      id: 'site_dest',
+      siteName: 'Target Site Alpha',
+      startDate: '2027-03-09',
+      endDate: '2027-03-12',
+      status: 'upcoming',
+      notes: '',
+      createdAt: '2027-03-01T00:00:00Z',
+      updatedAt: '2027-03-01T00:00:00Z',
+    });
+    const moved = await moveExpensesToSiteDb(
+      [unmatched.flaggedExpenses[0].id],
+      'site_dest',
+      testDb,
+    );
+    expect(moved).toBe(1);
+    const after = await testDb.expenses.get(unmatched.flaggedExpenses[0].id);
+    expect(after?.siteTripId).toBe('site_dest');
+    expect(after?.reviewStatus).toBe('confirmed');
+    expect(after?.reviewReason).toBeUndefined();
   });
 });

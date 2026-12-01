@@ -2,13 +2,15 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  CheckCircle2,
   CheckSquare,
   Image as ImageIcon,
   Inbox,
+  Loader2,
   Square,
   Trash2,
 } from 'lucide-react';
-import { db, nowIso } from '../db/database';
+import { db, moveExpensesToSiteDb, nowIso } from '../db/database';
 import {
   EXPENSE_CATEGORY_LABELS,
   UNCLASSIFIED_SITE_ID,
@@ -75,40 +77,58 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
 
   const [perRowSite, setPerRowSite] = useState<Record<string, string>>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [bulkSiteId, setBulkSiteId] = useState<string>(realSites[0]?.id ?? '');
+  const [bulkSiteId, setBulkSiteId] = useState<string>('');
+  const [moving, setMoving] = useState(false);
   const [previewImg, setPreviewImg] = useState<{ filename: string; blob: Blob } | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<{
+    ok: boolean;
+    text: string;
+    targetSiteId?: string;
+    targetSiteName?: string;
+  } | null>(null);
 
   const defaultSiteId = realSites[0]?.id ?? '';
+  const resolveValidSiteId = (preferred?: string): string => {
+    if (preferred && realSites.some((s) => s.id === preferred)) return preferred;
+    return defaultSiteId;
+  };
+  const activeBulkSiteId = resolveValidSiteId(bulkSiteId);
 
-  const moveExpensesToSite = async (expenseIds: string[], targetSiteId: string) => {
-    if (!targetSiteId || expenseIds.length === 0) return;
-    const ts = nowIso();
-    for (const id of expenseIds) {
-      const exp = await db.expenses.get(id);
-      if (!exp) continue;
-      await db.expenses.update(id, {
-        siteTripId: targetSiteId,
-        reviewStatus: 'confirmed',
-        reviewReason: undefined,
-        updatedAt: ts,
-      });
-      // Also move any attached receipt photo into the target Site's Docs tab!
-      if (exp.receiptDocumentId) {
-        await db.documents.update(exp.receiptDocumentId, {
-          siteTripId: targetSiteId,
-          updatedAt: ts,
-        });
-      }
+  const moveExpensesToSite = async (expenseIds: string[], preferredSiteId: string) => {
+    const targetSiteId = resolveValidSiteId(preferredSiteId);
+    if (!targetSiteId) {
+      setStatusBanner({ ok: false, text: 'Create a Work Site first before moving receipts.' });
+      return;
     }
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      for (const id of expenseIds) next.delete(id);
-      return next;
-    });
-    const destName = siteMap.get(targetSiteId)?.siteName ?? 'Site';
-    setToast(`Moved ${expenseIds.length} receipt(s) to ${destName}.`);
-    setTimeout(() => setToast(null), 3500);
+    if (expenseIds.length === 0) return;
+
+    setMoving(true);
+    setStatusBanner(null);
+    try {
+      const movedCount = await moveExpensesToSiteDb(expenseIds, targetSiteId);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of expenseIds) next.delete(id);
+        return next;
+      });
+      const destName = siteMap.get(targetSiteId)?.siteName ?? 'Site';
+      setStatusBanner({
+        ok: true,
+        text:
+          movedCount > 0
+            ? `Moved ${movedCount} receipt(s) to ${destName}.`
+            : 'No matching receipts found to move (try refreshing).',
+        targetSiteId: movedCount > 0 ? targetSiteId : undefined,
+        targetSiteName: destName,
+      });
+    } catch (err) {
+      setStatusBanner({
+        ok: false,
+        text: err instanceof Error ? `Move failed: ${err.message}` : 'Failed to move receipts.',
+      });
+    } finally {
+      setMoving(false);
+    }
   };
 
   const toggleSelect = (id: string) => {
@@ -142,17 +162,12 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
         </p>
       </div>
 
-      {toast && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-200">
-          {toast}
-        </div>
-      )}
-
       {/* Quick drop directly into Unclassified Receipts */}
       <ExpenseCapturePanel
         siteTripId={UNCLASSIFIED_SITE_ID}
         siteNames={realSites.map((s) => s.siteName)}
-        title="Quick-Add to Unclassified Receipts (Text, Photo, Voice, or Google Keep)"
+        sites={realSites}
+        title="Quick-Add Receipts (Text, Photo, Voice, or Google Keep)"
       />
 
       {/* Unclassified Receipts Sorting Section */}
@@ -189,7 +204,7 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
               {selectedIds.size > 0 && (
                 <>
                   <select
-                    value={bulkSiteId || defaultSiteId}
+                    value={activeBulkSiteId}
                     onChange={(e) => setBulkSiteId(e.target.value)}
                     className="rounded-lg border border-sky-500/40 bg-slate-950 px-2.5 py-1.5 text-xs text-white focus:border-sky-400 focus:outline-none"
                   >
@@ -201,22 +216,49 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
                   </select>
                   <button
                     type="button"
+                    disabled={moving}
                     onClick={() =>
-                      void moveExpensesToSite(
-                        Array.from(selectedIds),
-                        bulkSiteId || defaultSiteId,
-                      )
+                      void moveExpensesToSite(Array.from(selectedIds), activeBulkSiteId)
                     }
-                    className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+                    className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
                   >
+                    {moving ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    )}
                     Move {selectedIds.size} Selected
-                    <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 </>
               )}
             </div>
           )}
         </div>
+
+        {/* Inline status/error banner right where the user is looking */}
+        {statusBanner && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+              statusBanner.ok
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              {statusBanner.ok && <CheckCircle2 className="h-4 w-4 text-emerald-400" />}
+              {statusBanner.text}
+            </span>
+            {statusBanner.targetSiteId && (
+              <button
+                type="button"
+                onClick={() => onOpenSite(statusBanner.targetSiteId!)}
+                className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500"
+              >
+                Open {statusBanner.targetSiteName} →
+              </button>
+            )}
+          </div>
+        )}
 
         {unclassifiedReceipts.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-400">
@@ -225,7 +267,7 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
         ) : (
           <div className="space-y-2.5">
             {unclassifiedReceipts.map((exp) => {
-              const chosenSite = perRowSite[exp.id] || defaultSiteId;
+              const chosenSite = resolveValidSiteId(perRowSite[exp.id]);
               const checked = selectedIds.has(exp.id);
               return (
                 <div
@@ -306,8 +348,9 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
                         </select>
                         <button
                           type="button"
+                          disabled={moving}
                           onClick={() => void moveExpensesToSite([exp.id], chosenSite)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+                          className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
                         >
                           Move to Site
                           <ArrowRight className="h-3.5 w-3.5" />
@@ -319,7 +362,10 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
                       type="button"
                       onClick={async () => {
                         const ts = nowIso();
-                        await db.expenses.update(exp.id, { deletedAt: ts, updatedAt: ts });
+                        const existing = await db.expenses.get(exp.id);
+                        if (existing) {
+                          await db.expenses.put({ ...existing, deletedAt: ts, updatedAt: ts });
+                        }
                       }}
                       className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-slate-400 hover:bg-slate-800 hover:text-rose-300"
                     >

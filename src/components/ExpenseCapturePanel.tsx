@@ -21,11 +21,13 @@ import {
   type ExpenseEntryType,
   type ExpenseInputMethod,
   type ParsedExpense,
+  type SiteTrip,
 } from '../types/models';
 
 interface ExpenseCapturePanelProps {
   siteTripId: string;
   siteNames: string[];
+  sites?: SiteTrip[];
   title?: string;
 }
 
@@ -42,12 +44,14 @@ interface SpeechRecognitionLike {
 export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
   siteTripId,
   siteNames,
+  sites,
   title = 'Log Job Expense',
 }) => {
   const [mode, setMode] = useState<'text' | 'image' | 'voice' | 'keep'>('text');
   const [quickText, setQuickText] = useState('');
   const [keepText, setKeepText] = useState('');
   const [keepParsedItems, setKeepParsedItems] = useState<ParsedExpense[]>([]);
+  const [keepTargetSiteId, setKeepTargetSiteId] = useState<string>(siteTripId);
   const [parsing, setParsing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -274,10 +278,11 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
 
   const saveAllKeepItems = async () => {
     const ts = nowIso();
-    const isUnclassified = siteTripId === UNCLASSIFIED_SITE_ID;
+    const destSiteId = sites && sites.some((s) => s.id === keepTargetSiteId) ? keepTargetSiteId : siteTripId;
+    const isUnclassified = destSiteId === UNCLASSIFIED_SITE_ID;
     const records: Expense[] = keepParsedItems.map((item) => ({
       id: createId('exp'),
-      siteTripId,
+      siteTripId: destSiteId,
       entryType: item.entryType ?? 'charge',
       category: item.category,
       vendor: item.vendor,
@@ -287,7 +292,9 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
       currency: item.currency || 'USD',
       inputMethod: 'keep_note',
       reviewStatus: isUnclassified ? 'needs_review' : 'confirmed',
-      reviewReason: isUnclassified ? 'Imported from Google Keep — sort into a Work Site.' : undefined,
+      ...(isUnclassified
+        ? { reviewReason: 'Imported from Google Keep — sort into a Work Site.' }
+        : {}),
       notes: item.notes,
       createdAt: ts,
       updatedAt: ts,
@@ -295,7 +302,12 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
     await db.expenses.bulkPut(records);
     setKeepParsedItems([]);
     setKeepText('');
-    setStatusMsg(`Saved ${records.length} receipt(s) from Google Keep.`);
+    const destName = sites?.find((s) => s.id === destSiteId)?.siteName;
+    setStatusMsg(
+      destName
+        ? `Saved ${records.length} Keep receipt(s) directly to ${destName}.`
+        : `Saved ${records.length} receipt(s) from Google Keep.`,
+    );
   };
 
   const saveExpense = async (e: React.FormEvent) => {
@@ -520,18 +532,34 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
 
           {keepParsedItems.length > 0 && (
             <div className="space-y-2 border-t border-amber-500/20 pt-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-amber-200">
                   Extracted {keepParsedItems.length} Receipts:
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void saveAllKeepItems()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500"
-                >
-                  <Check className="h-3.5 w-3.5" />
-                  Save All ({keepParsedItems.length})
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {sites && sites.length > 0 && (
+                    <select
+                      value={keepTargetSiteId}
+                      onChange={(e) => setKeepTargetSiteId(e.target.value)}
+                      className="rounded-lg border border-amber-500/40 bg-slate-950 px-2 py-1 text-xs text-white focus:border-amber-400 focus:outline-none"
+                    >
+                      <option value={UNCLASSIFIED_SITE_ID}>Unclassified Inbox</option>
+                      {sites.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          Direct to: {s.siteName}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void saveAllKeepItems()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    Save All ({keepParsedItems.length})
+                  </button>
+                </div>
               </div>
               <ul className="space-y-1 text-xs">
                 {keepParsedItems.map((it, idx) => (

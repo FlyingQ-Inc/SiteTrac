@@ -87,23 +87,24 @@ export const App: React.FC = () => {
   }, []);
 
   const sites =
-    useLiveQuery(() =>
-      db.siteTrips
-        .toArray()
-        .then((arr) =>
-          arr.filter((s) => !s.deletedAt).sort((a, b) => b.startDate.localeCompare(a.startDate)),
-        ),
-    ) ?? [];
+    useLiveQuery(async () => {
+      const arr = await db.siteTrips.toArray();
+      return arr
+        .filter((s) => !s.deletedAt)
+        .sort((a, b) => b.startDate.localeCompare(a.startDate));
+    }) ?? [];
 
   const allExpenses =
-    useLiveQuery(() =>
-      db.expenses.toArray().then((arr) => arr.filter((e) => !e.deletedAt)),
-    ) ?? [];
+    useLiveQuery(async () => {
+      const arr = await db.expenses.toArray();
+      return arr.filter((e) => !e.deletedAt);
+    }) ?? [];
 
   const allBookings =
-    useLiveQuery(() =>
-      db.bookings.toArray().then((arr) => arr.filter((b) => !b.deletedAt)),
-    ) ?? [];
+    useLiveQuery(async () => {
+      const arr = await db.bookings.toArray();
+      return arr.filter((b) => !b.deletedAt);
+    }) ?? [];
 
   const pendingReviews = useMemo(
     () =>
