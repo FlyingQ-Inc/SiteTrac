@@ -1,0 +1,57 @@
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
+import { VitePWA } from 'vite-plugin-pwa';
+
+const base = process.env.VITE_BASE_PATH || '/';
+
+export default defineConfig({
+  base,
+  plugins: [
+    react(),
+    tailwindcss(),
+    VitePWA({
+      registerType: 'autoUpdate',
+      includeAssets: ['favicon.svg', 'icon-192.svg', 'icon-512.svg'],
+      manifest: {
+        name: 'SiteTrac — Work Travel & Expenses',
+        short_name: 'SiteTrac',
+        description:
+          'Local-first work travel itinerary, cancellation reconciliation, and site expense tracker',
+        theme_color: '#0f172a',
+        background_color: '#0b1120',
+        display: 'standalone',
+        start_url: base,
+        scope: base,
+        icons: [
+          {
+            src: 'icon-192.svg',
+            sizes: '192x192',
+            type: 'image/svg+xml',
+            purpose: 'any maskable',
+          },
+          {
+            src: 'icon-512.svg',
+            sizes: '512x512',
+            type: 'image/svg+xml',
+            purpose: 'any maskable',
+          },
+        ],
+      },
+      workbox: {
+        globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+        maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+        skipWaiting: true,
+        clientsClaim: true,
+      },
+    }),
+  ],
+  server: {
+    port: 4747,
+    strictPort: true,
+  },
+  preview: {
+    port: 4747,
+    strictPort: true,
+  },
+});

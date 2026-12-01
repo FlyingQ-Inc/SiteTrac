@@ -1,0 +1,149 @@
+import type {
+  AppSettings,
+  Booking,
+  ParsedBookingEvent,
+  ParsedExpense,
+} from '../../types/models';
+import {
+  parseEmailDeterministic,
+  parseExpenseTextDeterministic,
+  type RawEmailInput,
+} from './deterministicParser';
+import {
+  parseEmailWithGemini,
+  parseReceiptImageWithGemini,
+  parseVoiceOrTextExpenseWithGemini,
+} from './geminiParser';
+
+export interface HybridParseResult {
+  event: ParsedBookingEvent;
+  engine: 'schema_org' | 'deterministic_rules' | 'gemini_hybrid';
+  warning?: string;
+}
+
+/**
+ * Hybrid Email Parser:
+ * 1. Runs fast/free deterministic parser (Schema.org JSON-LD + rules).
+ * 2. If Gemini API key is configured AND the email is a cancellation/modification
+ *    or deterministic confidence is not high, upgrades to Gemini Flash for
+ *    accurate change/cost/PNR extraction.
+ * 3. Always falls back gracefully to Stage 1 when offline or without a key.
+ */
+export async function parseEmailHybrid(
+  email: RawEmailInput,
+  activeBookings: Booking[],
+  settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
+): Promise<HybridParseResult> {
+  const stage1 = parseEmailDeterministic(email);
+
+  // Skip obviously irrelevant emails immediately without burning API calls
+  if (!stage1.event.isTravelBooking && !stage1.event.isExpenseReceipt && stage1.confidence === 'high') {
+    return { event: stage1.event, engine: 'deterministic_rules' };
+  }
+
+  // High-confidence Schema.org new booking needs no AI call
+  if (stage1.usedSchemaOrg && stage1.confidence === 'high' && stage1.event.eventType === 'new') {
+    return { event: stage1.event, engine: 'schema_org' };
+  }
+
+  const hasGemini = Boolean(settings.geminiApiKey.trim());
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+
+  if (hasGemini && isOnline) {
+    try {
+      const aiEvent = await parseEmailWithGemini(email, activeBookings, settings);
+      // Preserve deterministic confirmation code if AI omitted it
+      if (!aiEvent.confirmationCode && stage1.event.confirmationCode) {
+        aiEvent.confirmationCode = stage1.event.confirmationCode;
+      }
+      return { event: aiEvent, engine: 'gemini_hybrid' };
+    } catch (err) {
+      return {
+        event: stage1.event,
+        engine: stage1.usedSchemaOrg ? 'schema_org' : 'deterministic_rules',
+        warning: err instanceof Error ? err.message : 'Gemini fallback failed; used local parser',
+      };
+    }
+  }
+
+  return {
+    event: stage1.event,
+    engine: stage1.usedSchemaOrg ? 'schema_org' : 'deterministic_rules',
+  };
+}
+
+export async function parseExpenseHybrid(
+  input: { text?: string; imageBlob?: Blob; audioBlob?: Blob },
+  siteNames: string[],
+  settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
+): Promise<{ expense: ParsedExpense; engine: 'gemini' | 'offline_rules'; warning?: string }> {
+  const hasGemini = Boolean(settings.geminiApiKey.trim());
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+
+  if (input.imageBlob) {
+    if (!hasGemini || !isOnline) {
+      return {
+        expense: {
+          vendor: 'Receipt (Review Amount)',
+          date: new Date().toISOString().slice(0, 10),
+          amount: 0,
+          currency: 'USD',
+          category: 'other',
+          notes: 'Saved offline — enter amount or add Gemini API key in Settings for automatic receipt OCR.',
+        },
+        engine: 'offline_rules',
+        warning: !hasGemini
+          ? 'Add a Gemini API key in Settings to auto-read receipt photos.'
+          : 'Offline — receipt saved locally; enter amount manually.',
+      };
+    }
+    const parsed = await parseReceiptImageWithGemini(input.imageBlob, siteNames, settings);
+    return { expense: parsed, engine: 'gemini' };
+  }
+
+  if (input.audioBlob) {
+    if (hasGemini && isOnline) {
+      const parsed = await parseVoiceOrTextExpenseWithGemini(
+        { audioBlob: input.audioBlob, text: input.text },
+        siteNames,
+        settings,
+      );
+      return { expense: parsed, engine: 'gemini' };
+    }
+    if (input.text) {
+      const fallback = parseExpenseTextDeterministic(input.text, siteNames);
+      if (fallback) {
+        return {
+          expense: fallback,
+          engine: 'offline_rules',
+          warning: 'Parsed transcript locally (offline / no Gemini key).',
+        };
+      }
+    }
+    throw new Error('Configure a Gemini API key in Settings or use browser live speech to parse voice offline.');
+  }
+
+  if (input.text) {
+    if (hasGemini && isOnline) {
+      try {
+        const parsed = await parseVoiceOrTextExpenseWithGemini({ text: input.text }, siteNames, settings);
+        return { expense: parsed, engine: 'gemini' };
+      } catch (err) {
+        const fallback = parseExpenseTextDeterministic(input.text, siteNames);
+        if (fallback) {
+          return {
+            expense: fallback,
+            engine: 'offline_rules',
+            warning: err instanceof Error ? err.message : 'Used offline parser',
+          };
+        }
+        throw err;
+      }
+    }
+    const fallback = parseExpenseTextDeterministic(input.text, siteNames);
+    if (!fallback) throw new Error('Could not parse expense text.');
+    return { expense: fallback, engine: 'offline_rules' };
+  }
+
+  throw new Error('No expense input provided.');
+}

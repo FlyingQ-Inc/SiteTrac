@@ -1,0 +1,433 @@
+import { z } from 'zod';
+
+export type TripStatus = 'upcoming' | 'active' | 'completed' | 'archived';
+export type BookingType = 'flight' | 'hotel' | 'car';
+export type BookingStatus = 'active' | 'modified' | 'cancelled';
+
+export interface FlightDetails {
+  type: 'flight';
+  airline: string;
+  flightNumber: string;
+  origin: string;
+  destination: string;
+  seat?: string;
+  cabin?: string;
+  ticketNumber?: string;
+}
+
+export interface HotelDetails {
+  type: 'hotel';
+  propertyName: string;
+  address?: string;
+  roomType?: string;
+  cancellationDeadline?: string;
+  nights?: number;
+}
+
+export interface CarDetails {
+  type: 'car';
+  agency: string;
+  pickupLocation: string;
+  dropoffLocation?: string;
+  vehicleClass?: string;
+}
+
+export type BookingDetails = FlightDetails | HotelDetails | CarDetails;
+
+export interface BookingSnapshot {
+  startAt: string;
+  endAt: string;
+  vendor: string;
+  status: BookingStatus;
+  estimatedCost?: number;
+  details: BookingDetails;
+}
+
+export interface BookingRevision {
+  id: string;
+  timestamp: string;
+  changeType: 'created' | 'modified' | 'cancelled';
+  source: 'gmail' | 'outlook' | 'manual' | 'paste';
+  sourceEmailId?: string;
+  summary: string;
+  previousState?: BookingSnapshot;
+}
+
+export interface SiteTrip {
+  id: string;
+  siteName: string;
+  jobCode?: string;
+  location?: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  status: TripStatus;
+  notes: string;
+  isDemo?: boolean;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string;
+}
+
+export function localTodayYmd(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function isPastSiteTrip(site: SiteTrip, todayYmd: string = localTodayYmd()): boolean {
+  if (site.status === 'completed' || site.status === 'archived') return true;
+  if (site.status === 'active') return false;
+  return site.endDate < todayYmd;
+}
+
+export function isCurrentSiteTrip(site: SiteTrip, todayYmd: string = localTodayYmd()): boolean {
+  if (isPastSiteTrip(site, todayYmd)) return false;
+  return site.status === 'active' || (site.startDate <= todayYmd && site.endDate >= todayYmd);
+}
+
+export function splitSitesByTimeframe(
+  sites: SiteTrip[],
+  todayYmd: string = localTodayYmd(),
+): { currentAndUpcoming: SiteTrip[]; past: SiteTrip[] } {
+  const currentAndUpcoming: SiteTrip[] = [];
+  const past: SiteTrip[] = [];
+
+  for (const s of sites) {
+    if (isPastSiteTrip(s, todayYmd)) {
+      past.push(s);
+    } else {
+      currentAndUpcoming.push(s);
+    }
+  }
+
+  // Soonest upcoming/current trip first
+  currentAndUpcoming.sort((a, b) => a.startDate.localeCompare(b.startDate));
+  // Most recent past trip first
+  past.sort((a, b) => b.endDate.localeCompare(a.endDate) || b.startDate.localeCompare(a.startDate));
+
+  return { currentAndUpcoming, past };
+}
+
+export interface Booking {
+  id: string;
+  siteTripId: string;
+  type: BookingType;
+  status: BookingStatus;
+  confirmationCode: string;
+  vendor: string;
+  startAt: string; // ISO datetime
+  endAt: string; // ISO datetime
+  timezone?: string;
+  estimatedCost?: number;
+  currency: string;
+  notes?: string;
+  details: BookingDetails;
+  googleCalendarEventId?: string;
+  sourceEmailIds: string[];
+  revisions: BookingRevision[];
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string;
+}
+
+export type ExpenseEntryType =
+  | 'charge'
+  | 'refund'
+  | 'travel_credit'
+  | 'change_fee'
+  | 'cancellation_fee';
+
+export type ExpenseCategory =
+  | 'airfare'
+  | 'lodging'
+  | 'rental_car'
+  | 'meals'
+  | 'fuel_parking'
+  | 'ground_transport'
+  | 'supplies'
+  | 'other';
+
+export type ExpenseInputMethod = 'text' | 'image' | 'voice' | 'email_sync';
+export type ExpenseReviewStatus = 'confirmed' | 'needs_review';
+
+export interface Expense {
+  id: string;
+  siteTripId: string;
+  bookingId?: string;
+  entryType: ExpenseEntryType;
+  category: ExpenseCategory;
+  vendor: string;
+  date: string; // YYYY-MM-DD
+  amount: number; // Always positive; signed impact derived from entryType
+  tax?: number;
+  currency: string;
+  inputMethod: ExpenseInputMethod;
+  reviewStatus: ExpenseReviewStatus;
+  reviewReason?: string;
+  receiptDocumentId?: string;
+  sourceEmailId?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string;
+}
+
+export type DocumentKind =
+  | 'manuscript_xlsx'
+  | 'receipt_image'
+  | 'boarding_pass'
+  | 'confirmation_pdf'
+  | 'other';
+
+export interface DocumentRecord {
+  id: string;
+  siteTripId: string;
+  kind: DocumentKind;
+  filename: string;
+  mimeType: string;
+  sha256: string;
+  sizeBytes: number;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string;
+}
+
+export interface DocumentBlob {
+  sha256: string;
+  mimeType: string;
+  blob: Blob;
+}
+
+export interface ProcessedEmail {
+  emailId: string;
+  provider: 'gmail' | 'outlook' | 'paste';
+  subject: string;
+  from: string;
+  receivedAt: string;
+  outcome: 'ignored' | 'created' | 'modified' | 'cancelled' | 'expense_logged' | 'error';
+  matchedBookingId?: string;
+  summary: string;
+  processedAt: string;
+}
+
+export interface AppSettings {
+  id: 'default';
+  googleClientId: string;
+  googleLoginHint?: string;
+  geminiApiKey: string;
+  geminiModel: string;
+  defaultCurrency: string;
+  autoSyncGmailOnOpen: boolean;
+  autoSyncCalendar: boolean;
+  calendarId?: string;
+  calendarName: string;
+  lastGmailSyncAt?: string;
+  lastDriveSyncAt?: string;
+  driveFolderId?: string;
+}
+
+// ---------- Zod schemas for Hybrid / AI Parsers ----------
+
+export const ParsedBookingEventSchema = z.object({
+  isTravelBooking: z.boolean(),
+  isExpenseReceipt: z.boolean().optional(),
+  eventType: z.enum(['new', 'modified', 'cancelled', 'receipt', 'expense_receipt', 'none']),
+  bookingType: z.enum(['flight', 'hotel', 'car']).optional(),
+  confirmationCode: z.string().optional(),
+  vendor: z.string().optional(),
+  startAt: z.string().optional(),
+  endAt: z.string().optional(),
+  timezone: z.string().optional(),
+  totalCost: z.number().nonnegative().optional(),
+  costDelta: z.number().optional(),
+  refundAmount: z.number().nonnegative().optional(),
+  travelCreditAmount: z.number().nonnegative().optional(),
+  feeAmount: z.number().nonnegative().optional(),
+  currency: z.string().optional(),
+  summary: z.string(),
+  siteHint: z.string().optional(),
+  expense: z
+    .object({
+      vendor: z.string(),
+      date: z.string().optional(), // YYYY-MM-DD
+      amount: z.number().nonnegative(),
+      tax: z.number().nonnegative().optional(),
+      tip: z.number().nonnegative().optional(),
+      currency: z.string().optional(),
+      category: z.enum([
+        'airfare',
+        'lodging',
+        'rental_car',
+        'meals',
+        'fuel_parking',
+        'ground_transport',
+        'supplies',
+        'other',
+      ]),
+      notes: z.string().optional(),
+    })
+    .optional(),
+  flight: z
+    .object({
+      airline: z.string().optional(),
+      flightNumber: z.string().optional(),
+      origin: z.string().optional(),
+      destination: z.string().optional(),
+      seat: z.string().optional(),
+      cabin: z.string().optional(),
+      ticketNumber: z.string().optional(),
+    })
+    .optional(),
+  hotel: z
+    .object({
+      propertyName: z.string().optional(),
+      address: z.string().optional(),
+      roomType: z.string().optional(),
+      cancellationDeadline: z.string().optional(),
+      nights: z.number().int().positive().optional(),
+    })
+    .optional(),
+  car: z
+    .object({
+      agency: z.string().optional(),
+      pickupLocation: z.string().optional(),
+      dropoffLocation: z.string().optional(),
+      vehicleClass: z.string().optional(),
+    })
+    .optional(),
+});
+
+export type ParsedBookingEvent = z.infer<typeof ParsedBookingEventSchema>;
+
+export const ParsedExpenseSchema = z.object({
+  vendor: z.string().min(1),
+  date: z.string().optional(), // YYYY-MM-DD
+  amount: z.number().nonnegative(),
+  tax: z.number().nonnegative().optional(),
+  currency: z.string().optional(),
+  category: z.enum([
+    'airfare',
+    'lodging',
+    'rental_car',
+    'meals',
+    'fuel_parking',
+    'ground_transport',
+    'supplies',
+    'other',
+  ]),
+  entryType: z
+    .enum(['charge', 'refund', 'travel_credit', 'change_fee', 'cancellation_fee'])
+    .optional(),
+  siteHint: z.string().optional(),
+  notes: z.string().optional(),
+});
+
+export type ParsedExpense = z.infer<typeof ParsedExpenseSchema>;
+
+// ---------- Financial helpers ----------
+
+export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
+  airfare: 'Airfare',
+  lodging: 'Lodging',
+  rental_car: 'Rental Car',
+  meals: 'Meals',
+  fuel_parking: 'Fuel & Parking',
+  ground_transport: 'Ground Transport',
+  supplies: 'Site Supplies',
+  other: 'Other',
+};
+
+export const ENTRY_TYPE_LABELS: Record<ExpenseEntryType, string> = {
+  charge: 'Charge',
+  refund: 'Refund',
+  travel_credit: 'Travel Credit',
+  change_fee: 'Change Fee',
+  cancellation_fee: 'Cancellation Fee',
+};
+
+/**
+ * Signed job cost contribution:
+ * - charges, change_fees, cancellation_fees add to job cost (+)
+ * - refunds and travel_credits reduce net job cost (-)
+ */
+export function signedExpenseAmount(expense: Pick<Expense, 'entryType' | 'amount'>): number {
+  if (expense.entryType === 'refund' || expense.entryType === 'travel_credit') {
+    return -Math.abs(expense.amount);
+  }
+  return Math.abs(expense.amount);
+}
+
+export interface SiteFinancialSummary {
+  grossCharges: number;
+  fees: number;
+  refunds: number;
+  travelCredits: number;
+  netJobTotal: number;
+  pendingReviewCount: number;
+  byCategory: Record<ExpenseCategory, number>;
+}
+
+export function computeSiteFinancials(expenses: Expense[]): SiteFinancialSummary {
+  const active = expenses.filter((e) => !e.deletedAt);
+  const byCategory: Record<ExpenseCategory, number> = {
+    airfare: 0,
+    lodging: 0,
+    rental_car: 0,
+    meals: 0,
+    fuel_parking: 0,
+    ground_transport: 0,
+    supplies: 0,
+    other: 0,
+  };
+
+  let grossCharges = 0;
+  let fees = 0;
+  let refunds = 0;
+  let travelCredits = 0;
+  let pendingReviewCount = 0;
+
+  for (const e of active) {
+    if (e.reviewStatus === 'needs_review') pendingReviewCount++;
+    const signed = signedExpenseAmount(e);
+    byCategory[e.category] = roundMoney((byCategory[e.category] ?? 0) + signed);
+
+    switch (e.entryType) {
+      case 'charge':
+        grossCharges += e.amount;
+        break;
+      case 'change_fee':
+      case 'cancellation_fee':
+        fees += e.amount;
+        break;
+      case 'refund':
+        refunds += e.amount;
+        break;
+      case 'travel_credit':
+        travelCredits += e.amount;
+        break;
+    }
+  }
+
+  return {
+    grossCharges: roundMoney(grossCharges),
+    fees: roundMoney(fees),
+    refunds: roundMoney(refunds),
+    travelCredits: roundMoney(travelCredits),
+    netJobTotal: roundMoney(grossCharges + fees - refunds - travelCredits),
+    pendingReviewCount,
+    byCategory,
+  };
+}
+
+export function roundMoney(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+export function bookingCategory(type: BookingType): ExpenseCategory {
+  if (type === 'flight') return 'airfare';
+  if (type === 'hotel') return 'lodging';
+  return 'rental_car';
+}

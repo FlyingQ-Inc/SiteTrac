@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=SiteTrac
+Comment=Work Travel Itinerary, Cancellation Reconciliation & Job Expense Tracker
+Exec=/home/gryngo/Projects/SiteTrac/scripts/sitetrac-desktop.sh
+Icon=/home/gryngo/Projects/SiteTrac/public/icon-192.svg
+Terminal=false
+Type=Application
+Categories=Office;Utility;
+StartupWMClass=SiteTrac
