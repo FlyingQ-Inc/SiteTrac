@@ -434,3 +434,206 @@ export function bookingCategory(type: BookingType): ExpenseCategory {
   if (type === 'hotel') return 'lodging';
   return 'rental_car';
 }
+
+// ---------- Experimental: Fiber Test Results ----------
+
+export type FiberMeasurementUnit = 'dB' | 'dBm' | 'm' | 'ft' | 'km' | 'other';
+export type FiberTestStatus = 'pass' | 'fail' | 'needs_review';
+
+export interface TestCustomer {
+  id: string;
+  name: string;
+  contactName?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string;
+}
+
+export interface TestSite {
+  id: string;
+  customerId: string;
+  name: string;
+  location?: string;
+  jobCode?: string;
+  cableId?: string;
+  defaultUnit: FiberMeasurementUnit;
+  wavelength?: string;
+  passThreshold?: number;
+  technician?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string;
+}
+
+export interface FiberTestEntry {
+  id: string;
+  customerId: string;
+  testSiteId: string;
+  fiberNumber: string;
+  measurement: number;
+  unit: FiberMeasurementUnit;
+  wavelength?: string;
+  isRetest: boolean;
+  attemptNumber: number; // 1 = Initial, 2 = Retest #1, ...
+  status: FiberTestStatus;
+  notes?: string;
+  rawTranscript?: string;
+  inputMethod: 'voice' | 'manual';
+  testedAt: string; // ISO datetime
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string;
+}
+
+export const ParsedFiberReadingSchema = z.object({
+  fiberNumber: z.string().min(1),
+  measurement: z.number(),
+  unit: z.enum(['dB', 'dBm', 'm', 'ft', 'km', 'other']).optional(),
+  wavelength: z.string().optional(),
+  isRetest: z.boolean().optional(),
+  status: z.enum(['pass', 'fail', 'needs_review']).optional(),
+  notes: z.string().optional(),
+});
+
+export type ParsedFiberReading = z.infer<typeof ParsedFiberReadingSchema>;
+
+export const FIBER_UNIT_LABELS: Record<FiberMeasurementUnit, string> = {
+  dB: 'dB (Loss)',
+  dBm: 'dBm (Power)',
+  m: 'm (Length)',
+  ft: 'ft (Length)',
+  km: 'km (Length)',
+  other: 'Other',
+};
+
+export const FIBER_STATUS_LABELS: Record<FiberTestStatus, string> = {
+  pass: 'Pass',
+  fail: 'Fail',
+  needs_review: 'Needs Review',
+};
+
+export function normalizeFiberKey(fiberNumber: string): string {
+  return fiberNumber.trim().replace(/^#/, '').toUpperCase();
+}
+
+export function compareFiberNumbers(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+export function evaluateFiberStatus(
+  measurement: number,
+  unit: FiberMeasurementUnit,
+  passThreshold?: number,
+): FiberTestStatus {
+  if (passThreshold === undefined || !Number.isFinite(passThreshold)) {
+    return 'pass';
+  }
+  if (unit === 'dBm') {
+    // Optical power: higher (less negative) than threshold passes, e.g. -12 dBm >= -20 dBm
+    return measurement >= passThreshold ? 'pass' : 'fail';
+  }
+  // Loss (dB) or distance: magnitude at or below threshold passes
+  return Math.abs(measurement) <= Math.abs(passThreshold) ? 'pass' : 'fail';
+}
+
+export interface FiberLatestSummary {
+  fiberKey: string;
+  fiberNumber: string;
+  latest: FiberTestEntry;
+  initial: FiberTestEntry;
+  attempts: FiberTestEntry[];
+  retestCount: number;
+  deltaFromInitial?: number;
+}
+
+export interface SiteTestSummary {
+  fibers: FiberLatestSummary[];
+  allActiveEntries: FiberTestEntry[];
+  totalFibers: number;
+  totalReadings: number;
+  retestedFibers: number;
+  passCount: number;
+  failCount: number;
+  reviewCount: number;
+  minMeasurement: number | null;
+  maxMeasurement: number | null;
+  avgMeasurement: number | null;
+}
+
+export function summarizeFiberTests(entries: FiberTestEntry[]): SiteTestSummary {
+  const active = entries
+    .filter((e) => !e.deletedAt)
+    .sort((a, b) => a.testedAt.localeCompare(b.testedAt) || a.attemptNumber - b.attemptNumber);
+
+  const grouped = new Map<string, FiberTestEntry[]>();
+  for (const entry of active) {
+    const key = normalizeFiberKey(entry.fiberNumber);
+    const list = grouped.get(key) ?? [];
+    list.push(entry);
+    grouped.set(key, list);
+  }
+
+  const fibers: FiberLatestSummary[] = Array.from(grouped.entries())
+    .map(([fiberKey, list]) => {
+      const sorted = [...list].sort(
+        (a, b) => a.attemptNumber - b.attemptNumber || a.testedAt.localeCompare(b.testedAt),
+      );
+      const initial = sorted[0];
+      const latest = sorted[sorted.length - 1];
+      const retestCount = Math.max(0, sorted.length - 1);
+      const deltaFromInitial =
+        sorted.length > 1
+          ? Math.round((latest.measurement - initial.measurement + Number.EPSILON) * 1000) / 1000
+          : undefined;
+      return {
+        fiberKey,
+        fiberNumber: latest.fiberNumber,
+        latest,
+        initial,
+        attempts: sorted,
+        retestCount,
+        deltaFromInitial,
+      };
+    })
+    .sort((a, b) => compareFiberNumbers(a.fiberNumber, b.fiberNumber));
+
+  let passCount = 0;
+  let failCount = 0;
+  let reviewCount = 0;
+  let retestedFibers = 0;
+  let sum = 0;
+  let minMeasurement: number | null = null;
+  let maxMeasurement: number | null = null;
+
+  for (const f of fibers) {
+    if (f.latest.status === 'pass') passCount++;
+    else if (f.latest.status === 'fail') failCount++;
+    else reviewCount++;
+
+    if (f.retestCount > 0 || f.latest.isRetest) retestedFibers++;
+
+    const val = f.latest.measurement;
+    sum += val;
+    if (minMeasurement === null || val < minMeasurement) minMeasurement = val;
+    if (maxMeasurement === null || val > maxMeasurement) maxMeasurement = val;
+  }
+
+  const avgMeasurement =
+    fibers.length > 0 ? Math.round((sum / fibers.length + Number.EPSILON) * 1000) / 1000 : null;
+
+  return {
+    fibers,
+    allActiveEntries: active,
+    totalFibers: fibers.length,
+    totalReadings: active.length,
+    retestedFibers,
+    passCount,
+    failCount,
+    reviewCount,
+    minMeasurement,
+    maxMeasurement,
+    avgMeasurement,
+  };
+}

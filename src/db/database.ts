@@ -6,8 +6,11 @@ import type {
   DocumentKind,
   DocumentRecord,
   Expense,
+  FiberTestEntry,
   ProcessedEmail,
   SiteTrip,
+  TestCustomer,
+  TestSite,
 } from '../types/models';
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -29,6 +32,9 @@ export class SiteTracDB extends Dexie {
   documentBlobs!: Table<DocumentBlob, string>;
   processedEmails!: Table<ProcessedEmail, string>;
   settings!: Table<AppSettings, string>;
+  testCustomers!: Table<TestCustomer, string>;
+  testSites!: Table<TestSite, string>;
+  fiberTestEntries!: Table<FiberTestEntry, string>;
 
   constructor(name = 'SiteTracDB') {
     super(name);
@@ -40,6 +46,18 @@ export class SiteTracDB extends Dexie {
       documentBlobs: 'sha256',
       processedEmails: 'emailId, provider, processedAt',
       settings: 'id',
+    });
+    this.version(2).stores({
+      siteTrips: 'id, siteName, status, startDate, updatedAt, deletedAt',
+      bookings: 'id, siteTripId, type, status, confirmationCode, startAt, updatedAt, deletedAt',
+      expenses: 'id, siteTripId, bookingId, date, category, reviewStatus, updatedAt, deletedAt',
+      documents: 'id, siteTripId, kind, sha256, updatedAt, deletedAt',
+      documentBlobs: 'sha256',
+      processedEmails: 'emailId, provider, processedAt',
+      settings: 'id',
+      testCustomers: 'id, name, updatedAt, deletedAt',
+      testSites: 'id, customerId, name, updatedAt, deletedAt',
+      fiberTestEntries: 'id, customerId, testSiteId, fiberNumber, testedAt, updatedAt, deletedAt',
     });
   }
 }
@@ -252,4 +270,48 @@ export async function softDeleteSiteTrip(
       }
     },
   );
+}
+
+export async function softDeleteTestCustomer(
+  customerId: string,
+  database: SiteTracDB = db,
+): Promise<void> {
+  const ts = nowIso();
+  await database.transaction(
+    'rw',
+    database.testCustomers,
+    database.testSites,
+    database.fiberTestEntries,
+    async () => {
+      await database.testCustomers.update(customerId, { deletedAt: ts, updatedAt: ts });
+      const sites = await database.testSites.where('customerId').equals(customerId).toArray();
+      for (const s of sites) {
+        await database.testSites.update(s.id, { deletedAt: ts, updatedAt: ts });
+      }
+      const entries = await database.fiberTestEntries
+        .where('customerId')
+        .equals(customerId)
+        .toArray();
+      for (const e of entries) {
+        await database.fiberTestEntries.update(e.id, { deletedAt: ts, updatedAt: ts });
+      }
+    },
+  );
+}
+
+export async function softDeleteTestSite(
+  testSiteId: string,
+  database: SiteTracDB = db,
+): Promise<void> {
+  const ts = nowIso();
+  await database.transaction('rw', database.testSites, database.fiberTestEntries, async () => {
+    await database.testSites.update(testSiteId, { deletedAt: ts, updatedAt: ts });
+    const entries = await database.fiberTestEntries
+      .where('testSiteId')
+      .equals(testSiteId)
+      .toArray();
+    for (const e of entries) {
+      await database.fiberTestEntries.update(e.id, { deletedAt: ts, updatedAt: ts });
+    }
+  });
 }

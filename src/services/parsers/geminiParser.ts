@@ -1,10 +1,13 @@
 import {
   ParsedBookingEventSchema,
   ParsedExpenseSchema,
+  ParsedFiberReadingSchema,
   type AppSettings,
   type Booking,
+  type FiberMeasurementUnit,
   type ParsedBookingEvent,
   type ParsedExpense,
+  type ParsedFiberReading,
 } from '../../types/models';
 import type { RawEmailInput } from './deterministicParser';
 
@@ -302,4 +305,58 @@ ${noteText.slice(0, 12000)}`;
   };
   const rawItems = Array.isArray(json?.items) ? json.items : [];
   return rawItems.map((item) => ParsedExpenseSchema.parse(item));
+}
+
+/**
+ * Extracts one or more fiber optic test readings from a voice audio clip or transcript.
+ */
+export async function parseFiberReadingsWithGemini(
+  input: { audioBlob?: Blob; text?: string },
+  context: { defaultUnit: FiberMeasurementUnit; defaultWavelength?: string },
+  settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
+): Promise<{ readings: ParsedFiberReading[]; transcript?: string }> {
+  const prompt = `You are a fiber-optic field testing parser (OTDR / OLTS / optical power meter).
+Extract EVERY fiber measurement reading from the technician's spoken audio or text note.
+Return ONLY valid JSON matching this schema:
+{
+  "transcript": string (cleaned verbatim transcription of what was said),
+  "readings": [
+    {
+      "fiberNumber": string (e.g. "1", "12", "A-04", "B12" — strip words like "fiber" or "strand"),
+      "measurement": number (signed numeric value, e.g. 0.35 or -14.2),
+      "unit": "dB" | "dBm" | "m" | "ft" | "km" | "other" (default "${context.defaultUnit}" if unspecified),
+      "wavelength": string (optional, e.g. "1310nm" or "1550nm", only if spoken),
+      "isRetest": boolean (true if the speaker mentions retest, re-test, retry, second test, re-shot, or testing again),
+      "status": "pass" | "fail" | "needs_review" (optional, only if speaker explicitly states pass/fail/needs review),
+      "notes": string (optional, clean concise technician notes such as connector cleaning, splice tray, bend loss, tube color, etc.)
+    }
+  ]
+}
+
+RULES:
+- Recognize spoken decimals like "point three five" -> 0.35, "zero point oh eight" -> 0.08, "minus fourteen point two dBm" -> -14.2 with unit "dBm".
+- Do NOT confuse wavelength (like 1310 or 1550) with the fiber number or measurement.
+- If the speaker logs multiple fibers in one clip, return all of them in order in "readings".
+${input.text ? `\nTRANSCRIPT / TEXT:\n${input.text}` : ''}`;
+
+  const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+  if (input.audioBlob) {
+    parts.push({
+      inlineData: {
+        mimeType: input.audioBlob.type || 'audio/webm',
+        data: await blobToBase64(input.audioBlob),
+      },
+    });
+  }
+
+  const json = stripNulls(await callGeminiJson(parts, settings)) as {
+    transcript?: string;
+    readings?: unknown[];
+  };
+  const rawReadings = Array.isArray(json?.readings) ? json.readings : [];
+  const readings = rawReadings.map((r) => ParsedFiberReadingSchema.parse(r));
+  return {
+    readings,
+    transcript: typeof json?.transcript === 'string' ? json.transcript : input.text,
+  };
 }
