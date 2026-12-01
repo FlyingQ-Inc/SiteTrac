@@ -317,6 +317,43 @@ function cleanNotes(raw: string): string | undefined {
   return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
 }
 
+const UNIT_TOKEN = '(?:dbm|db|d\\s*b\\s*m|d\\s*b|decibels?|km|kilometers?|ft|feet|meters?|m\\b)';
+
+function extractExplicitWavelengthPair(
+  text: string,
+  wl: '1310' | '1550',
+): { value?: number; remaining: string } {
+  // Pattern 1: "1310(nm)? (is|at|=|:|loss|reading)? <num> <unit>?"
+  const afterWlRe = new RegExp(
+    `(?:(?:at|@|on)\\s+)?\\b${wl}\\s*(?:nm|nanometers?)?\\b\\s*(?:(?:is|at|=|:|loss|reading|power|measured)\\s*)*(-?\\d+(?:\\.\\d+)?)(?:\\s*${UNIT_TOKEN})?`,
+    'i',
+  );
+  const m1 = text.match(afterWlRe);
+  if (m1) {
+    const val = Number.parseFloat(m1[1]);
+    if (Number.isFinite(val)) {
+      const remaining = `${text.slice(0, m1.index ?? 0)} ${text.slice((m1.index ?? 0) + m1[0].length)}`;
+      return { value: val, remaining };
+    }
+  }
+
+  // Pattern 2: "<num> <unit>? (at|@|on) 1310(nm)?"
+  const beforeWlRe = new RegExp(
+    `(?:(?:loss|reading|power|value|measured)\\s+)?(-?\\d+(?:\\.\\d+)?)(?:\\s*${UNIT_TOKEN})?\\s*(?:at|@|on)\\s*\\b${wl}\\s*(?:nm|nanometers?)?\\b`,
+    'i',
+  );
+  const m2 = text.match(beforeWlRe);
+  if (m2) {
+    const val = Number.parseFloat(m2[1]);
+    if (Number.isFinite(val)) {
+      const remaining = `${text.slice(0, m2.index ?? 0)} ${text.slice((m2.index ?? 0) + m2[0].length)}`;
+      return { value: val, remaining };
+    }
+  }
+
+  return { remaining: text };
+}
+
 function parseSingleFiberSegment(
   segment: string,
   defaultUnit: FiberMeasurementUnit,
@@ -327,19 +364,14 @@ function parseSingleFiberSegment(
   const isRetest = detectRetest(normalized);
   const status = detectStatus(normalized);
   const unit = detectUnit(normalized, defaultUnit);
-  const { wavelength, cleaned: withoutWl } = extractWavelength(normalized);
 
   // Strip explicit retest prefix words so fiber number matching stays crisp
-  let working = withoutWl
+  const working = normalized
     .replace(/\b(re-?test(?:ed|ing)?|re\s+test(?:ed|ing)?|retry|second\s+test)\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Pattern A: Explicit fiber/strand/port/channel/# label + fiber ID + measurement
-  // Examples:
-  // "fiber 12, 0.35 dB cleaned connector"
-  // "strand A-04 loss -14.2 dBm note good splice"
-  // "#7 0.22 dB"
+  // Pattern A: Explicit fiber/strand/port/channel/# label + fiber ID
   const labeledFiberRe =
     /\b(?:fiber|strand|port|channel|core|number|no\.?)\s*#?\s*([A-Za-z]{0,3}-?\d+[A-Za-z]?)\b|#\s*([A-Za-z]{0,3}-?\d+[A-Za-z]?)\b/i;
 
@@ -353,64 +385,111 @@ function parseSingleFiberSegment(
     const matchEnd = matchStart + fiberMatch[0].length;
     const beforeFiber = working.slice(0, matchStart).trim();
     afterFiber = `${working.slice(matchEnd).trim()}${beforeFiber ? ` ${beforeFiber}` : ''}`.trim();
-  }
-
-  // Extract measurement value
-  // Prefer a number followed by a unit, or after "loss/reading/power/at/is/=", or the first remaining number
-  const measReWithUnit =
-    /(?:(?:loss|reading|power|value|measured|at|is|=|of)\s*)?(-?\d+(?:\.\d+)?)\s*(dbm|db|d\s*b\s*m|d\s*b|decibels?|km|kilometers?|ft|feet|meters?|m\b)/i;
-  const measRePlain =
-    /(?:(?:loss|reading|power|value|measured|at|is|=|of)\s*)?(-?\d+(?:\.\d+)?)/i;
-
-  let measurement: number | null = null;
-  let notesRemainder = '';
-
-  if (fiberNumber) {
-    const unitMatch = afterFiber.match(measReWithUnit);
-    const plainMatch = unitMatch ?? afterFiber.match(measRePlain);
-    if (plainMatch) {
-      const num = Number.parseFloat(plainMatch[1]);
-      if (Number.isFinite(num)) {
-        measurement = num;
-        const mStart = plainMatch.index ?? 0;
-        const mEnd = mStart + plainMatch[0].length;
-        const before = afterFiber.slice(0, mStart).replace(/^[\s,.:;\-]+|[\s,.:;\-]+$/g, '');
-        const after = afterFiber.slice(mEnd);
-        // Ignore filler words in `before` like "at", "loss", "is", "measured"
-        const meaningfulBefore = before.replace(
-          /\b(loss|reading|power|value|measured|measurement|at|is|of|equals?)\b/gi,
-          '',
-        ).trim();
-        notesRemainder = [meaningfulBefore, after].filter(Boolean).join(' ');
-      }
-    }
   } else {
-    // Pattern B: Unlabeled shorthand like "12, 0.35 dB, cleaned connector" or "A-4 0.25"
-    const shorthandRe =
-      /^\s*([A-Za-z]{0,3}-?\d+[A-Za-z]?)\s*[,:\s]+\s*(?:(?:loss|reading|power|at|is|=)\s*)?(-?\d+(?:\.\d+)?)(?:\s*(?:dbm|db|d\s*b\s*m|d\s*b|decibels?|km|ft|feet|meters?|m\b))?(.*)$/i;
-    const sm = working.match(shorthandRe);
-    if (sm) {
-      fiberNumber = sm[1].trim().toUpperCase();
-      const num = Number.parseFloat(sm[2]);
-      if (Number.isFinite(num)) {
-        measurement = num;
-        notesRemainder = sm[3] ?? '';
+    // Pattern B: Unlabeled shorthand starting with fiber ID like "12, 0.35 and 0.28 dB"
+    const leadingId = working.match(/^\s*([A-Za-z]{0,3}-?\d+[A-Za-z]?)\s*[,:\s]+(.*)$/);
+    if (leadingId) {
+      fiberNumber = leadingId[1].trim().toUpperCase();
+      afterFiber = leadingId[2].trim();
+    }
+  }
+
+  if (!fiberNumber) return null;
+
+  let measurement1310: number | undefined;
+  let measurement1550: number | undefined;
+  let remainder = afterFiber;
+
+  // 1. Check for explicit 1310nm / 1550nm paired measurements first
+  const ex1310 = extractExplicitWavelengthPair(remainder, '1310');
+  if (ex1310.value !== undefined) {
+    measurement1310 = ex1310.value;
+    remainder = ex1310.remaining;
+  }
+  const ex1550 = extractExplicitWavelengthPair(remainder, '1550');
+  if (ex1550.value !== undefined) {
+    measurement1550 = ex1550.value;
+    remainder = ex1550.remaining;
+  }
+
+  // Strip any remaining standalone wavelengths (e.g., 850nm, 1300nm, or leftover 1310/1550)
+  const { wavelength: otherWl, cleaned: withoutWl } = extractWavelength(remainder);
+  remainder = withoutWl;
+
+  // 2. If neither explicit 1310/1550 matched, check for dual unlabeled numbers:
+  //    e.g. "0.35 and 0.28 dB", "0.35 / 0.28 dB", "0.35, 0.28 dB"
+  if (measurement1310 === undefined && measurement1550 === undefined) {
+    const dualRe = new RegExp(
+      `^[\\s,.:;\\-]*(?:(?:loss|reading|power|value|measured|at|is|=|of)\\s+)*(-?\\d+(?:\\.\\d+)?)(?:\\s*${UNIT_TOKEN})?\\s*(?:and|&|/|,)\\s*(?:(?:loss|reading|power|at|is|=)\\s+)?(-?\\d+(?:\\.\\d+)?)(?:\\s*${UNIT_TOKEN})?`,
+      'i',
+    );
+    const dm = remainder.match(dualRe);
+    if (dm) {
+      const v1 = Number.parseFloat(dm[1]);
+      const v2 = Number.parseFloat(dm[2]);
+      if (Number.isFinite(v1) && Number.isFinite(v2)) {
+        measurement1310 = v1;
+        measurement1550 = v2;
+        remainder = remainder.slice(dm[0].length);
       }
     }
   }
 
-  if (!fiberNumber || measurement === null) return null;
+  // 3. Fallback: single measurement -> goes to 1310nm (or 1550nm if 1550nm was the only wavelength mentioned)
+  if (measurement1310 === undefined && measurement1550 === undefined) {
+    const measReWithUnit = new RegExp(
+      `(?:(?:loss|reading|power|value|measured|at|is|=|of)\\s*)?(-?\\d+(?:\\.\\d+)?)\\s*${UNIT_TOKEN}`,
+      'i',
+    );
+    const measRePlain =
+      /(?:(?:loss|reading|power|value|measured|at|is|=|of)\s*)?(-?\d+(?:\.\d+)?)/i;
 
-  // Strip standalone pass/fail words only if they were the entirety of the remainder
-  const strippedNotes = notesRemainder
+    const match = remainder.match(measReWithUnit) ?? remainder.match(measRePlain);
+    if (match) {
+      const num = Number.parseFloat(match[1]);
+      if (Number.isFinite(num)) {
+        if (otherWl === '1550nm') {
+          measurement1550 = num;
+        } else {
+          measurement1310 = num;
+        }
+        const mStart = match.index ?? 0;
+        const mEnd = mStart + match[0].length;
+        const before = remainder
+          .slice(0, mStart)
+          .replace(/^[\s,.:;\-]+|[\s,.:;\-]+$/g, '')
+          .replace(/\b(loss|reading|power|value|measured|measurement|at|is|of|equals?)\b/gi, '')
+          .trim();
+        const after = remainder.slice(mEnd);
+        remainder = [before, after].filter(Boolean).join(' ');
+      }
+    }
+  }
+
+  if (measurement1310 === undefined && measurement1550 === undefined) return null;
+
+  const primaryMeasurement = measurement1310 ?? measurement1550!;
+  const resolvedWavelength =
+    measurement1310 !== undefined && measurement1550 !== undefined
+      ? '1310/1550nm'
+      : measurement1550 !== undefined
+        ? '1550nm'
+        : otherWl;
+
+  // Clean residual unit/conjunction/pass-fail filler from notes
+  const strippedNotes = remainder
+    .replace(new RegExp(`^\\s*[,;:\\-–—]*\\s*(?:and|&|${UNIT_TOKEN})\\s*`, 'i'), ' ')
     .replace(/^\s*[,;:\-–—]*\s*(?:pass|passed|fail|failed)\s*[,;:\-–—]*\s*/i, ' ')
+    .replace(/^\s*(?:and|&)\s+/i, '')
     .trim();
 
   return {
     fiberNumber,
-    measurement,
+    measurement: primaryMeasurement,
+    measurement1310,
+    measurement1550,
     unit,
-    wavelength,
+    wavelength: resolvedWavelength,
     isRetest: isRetest || undefined,
     status,
     notes: cleanNotes(strippedNotes),

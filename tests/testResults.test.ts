@@ -17,6 +17,7 @@ import {
   type SyncStorageAdapter,
 } from '../src/services/sync/syncEngine';
 import {
+  evaluateDualWavelengthStatus,
   evaluateFiberStatus,
   summarizeFiberTests,
   type FiberTestEntry,
@@ -41,8 +42,9 @@ const sampleSite: TestSite = {
   jobCode: 'JOB-402',
   cableId: 'SM-48F-A',
   defaultUnit: 'dB',
-  wavelength: '1310nm',
+  wavelength: '1310/1550nm',
   passThreshold: 0.5,
+  passThreshold1550: 0.4,
   technician: 'J. Morales',
   notes: 'SC/APC bulkhead, tested A to B',
   createdAt: '2026-12-01T08:05:00Z',
@@ -56,14 +58,16 @@ const sampleEntries: FiberTestEntry[] = [
     testSiteId: 'tsite_1',
     fiberNumber: '2',
     measurement: 0.24,
+    measurement1310: 0.24,
+    measurement1550: 0.18,
     unit: 'dB',
-    wavelength: '1310nm',
+    wavelength: '1310/1550nm',
     isRetest: false,
     attemptNumber: 1,
     status: 'pass',
     notes: 'Clean bulkhead',
     inputMethod: 'voice',
-    rawTranscript: 'Fiber 2, 0.24 dB, clean bulkhead',
+    rawTranscript: 'Fiber 2, 0.24 and 0.18 dB, clean bulkhead',
     testedAt: '2026-12-01T09:00:00Z',
     createdAt: '2026-12-01T09:00:00Z',
     updatedAt: '2026-12-01T09:00:00Z',
@@ -74,14 +78,16 @@ const sampleEntries: FiberTestEntry[] = [
     testSiteId: 'tsite_1',
     fiberNumber: '10',
     measurement: 0.82,
+    measurement1310: 0.82,
+    measurement1550: 0.71,
     unit: 'dB',
-    wavelength: '1310nm',
+    wavelength: '1310/1550nm',
     isRetest: false,
     attemptNumber: 1,
     status: 'fail',
     notes: 'High loss at splice tray 2',
     inputMethod: 'voice',
-    rawTranscript: 'Fiber 10, 0.82 dB, high loss at splice tray 2',
+    rawTranscript: 'Fiber 10, 1310 0.82, 1550 0.71 dB, high loss at splice tray 2',
     testedAt: '2026-12-01T09:05:00Z',
     createdAt: '2026-12-01T09:05:00Z',
     updatedAt: '2026-12-01T09:05:00Z',
@@ -92,14 +98,16 @@ const sampleEntries: FiberTestEntry[] = [
     testSiteId: 'tsite_1',
     fiberNumber: '10',
     measurement: 0.19,
+    measurement1310: 0.19,
+    measurement1550: 0.15,
     unit: 'dB',
-    wavelength: '1310nm',
+    wavelength: '1310/1550nm',
     isRetest: true,
     attemptNumber: 2,
     status: 'pass',
     notes: 'Re-spliced tray 2, now passing',
     inputMethod: 'voice',
-    rawTranscript: 'Retest fiber 10, 0.19 dB, re-spliced tray 2, now passing',
+    rawTranscript: 'Retest fiber 10, 0.19 and 0.15 dB, re-spliced tray 2, now passing',
     testedAt: '2026-12-01T09:15:00Z',
     createdAt: '2026-12-01T09:15:00Z',
     updatedAt: '2026-12-01T09:15:00Z',
@@ -110,8 +118,10 @@ const sampleEntries: FiberTestEntry[] = [
     testSiteId: 'tsite_1',
     fiberNumber: '1',
     measurement: 0.65,
+    measurement1310: 0.65,
+    measurement1550: 0.58,
     unit: 'dB',
-    wavelength: '1310nm',
+    wavelength: '1310/1550nm',
     isRetest: false,
     attemptNumber: 1,
     status: 'fail',
@@ -169,16 +179,45 @@ describe('Voice & text fiber test parser', () => {
     expect(res[2].notes).toBe('Cleaned');
   });
 
-  it('evaluates pass/fail thresholds for both dB loss and dBm power', () => {
+  it('parses dual-wavelength 1310nm and 1550nm readings (explicit and shorthand)', () => {
+    const explicit = parseFiberReadingsDeterministic(
+      'Fiber 12, 1310 0.35, 1550 0.28 dB, cleaned connector',
+    );
+    expect(explicit).toHaveLength(1);
+    expect(explicit[0]).toMatchObject({
+      fiberNumber: '12',
+      measurement1310: 0.35,
+      measurement1550: 0.28,
+      unit: 'dB',
+      notes: 'Cleaned connector',
+    });
+
+    const shorthand = parseFiberReadingsDeterministic(
+      'Retest fiber 12, 0.22 and 0.17 dB, bulkhead cleaned',
+    );
+    expect(shorthand).toHaveLength(1);
+    expect(shorthand[0]).toMatchObject({
+      fiberNumber: '12',
+      measurement1310: 0.22,
+      measurement1550: 0.17,
+      isRetest: true,
+      unit: 'dB',
+      notes: 'Bulkhead cleaned',
+    });
+  });
+
+  it('evaluates pass/fail thresholds for both dB loss and dBm power including dual wavelengths', () => {
     expect(evaluateFiberStatus(0.35, 'dB', 0.5)).toBe('pass');
     expect(evaluateFiberStatus(0.75, 'dB', 0.5)).toBe('fail');
     expect(evaluateFiberStatus(-14.2, 'dBm', -20)).toBe('pass');
     expect(evaluateFiberStatus(-24.5, 'dBm', -20)).toBe('fail');
+    expect(evaluateDualWavelengthStatus(0.35, 0.28, 'dB', 0.5, 0.4)).toBe('pass');
+    expect(evaluateDualWavelengthStatus(0.35, 0.48, 'dB', 0.5, 0.4)).toBe('fail');
   });
 });
 
 describe('Fiber test summary & SiteTrac-branded Excel export', () => {
-  it('sorts fibers naturally and tracks retest counts and deltas', () => {
+  it('sorts fibers naturally and tracks retest counts and deltas for 1310nm and 1550nm', () => {
     const summary = summarizeFiberTests(sampleEntries);
     expect(summary.fibers.map((f) => f.fiberNumber)).toEqual(['1', '2', '10']);
     expect(summary.totalFibers).toBe(3);
@@ -189,9 +228,12 @@ describe('Fiber test summary & SiteTrac-branded Excel export', () => {
 
     const fiber10 = summary.fibers.find((f) => f.fiberNumber === '10')!;
     expect(fiber10.retestCount).toBe(1);
-    expect(fiber10.latest.measurement).toBe(0.19);
-    expect(fiber10.initial.measurement).toBe(0.82);
-    expect(fiber10.deltaFromInitial).toBe(-0.63);
+    expect(fiber10.latest1310).toBe(0.19);
+    expect(fiber10.latest1550).toBe(0.15);
+    expect(fiber10.initial1310).toBe(0.82);
+    expect(fiber10.initial1550).toBe(0.71);
+    expect(fiber10.delta1310FromInitial).toBe(-0.63);
+    expect(fiber10.delta1550FromInitial).toBe(-0.56);
   });
 
   it('builds a 3-sheet SiteTrac-branded Excel workbook with embedded logo and previews back cleanly', async () => {

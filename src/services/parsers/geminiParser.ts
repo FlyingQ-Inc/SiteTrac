@@ -317,15 +317,18 @@ export async function parseFiberReadingsWithGemini(
 ): Promise<{ readings: ParsedFiberReading[]; transcript?: string }> {
   const prompt = `You are a fiber-optic field testing parser (OTDR / OLTS / optical power meter).
 Extract EVERY fiber measurement reading from the technician's spoken audio or text note.
+Technicians often test each fiber at both 1310nm and 1550nm wavelengths.
 Return ONLY valid JSON matching this schema:
 {
   "transcript": string (cleaned verbatim transcription of what was said),
   "readings": [
     {
       "fiberNumber": string (e.g. "1", "12", "A-04", "B12" — strip words like "fiber" or "strand"),
-      "measurement": number (signed numeric value, e.g. 0.35 or -14.2),
+      "measurement1310": number (optional, 1310nm numeric reading — if a single unlabeled reading is spoken, put it here),
+      "measurement1550": number (optional, 1550nm numeric reading — if two unlabeled readings are spoken like "0.35 and 0.28", put the first in measurement1310 and second in measurement1550),
+      "measurement": number (optional, primary numeric value equal to measurement1310 if present else measurement1550),
       "unit": "dB" | "dBm" | "m" | "ft" | "km" | "other" (default "${context.defaultUnit}" if unspecified),
-      "wavelength": string (optional, e.g. "1310nm" or "1550nm", only if spoken),
+      "wavelength": string (optional, e.g. "1310/1550nm", "1310nm", or "1550nm"),
       "isRetest": boolean (true if the speaker mentions retest, re-test, retry, second test, re-shot, or testing again),
       "status": "pass" | "fail" | "needs_review" (optional, only if speaker explicitly states pass/fail/needs review),
       "notes": string (optional, clean concise technician notes such as connector cleaning, splice tray, bend loss, tube color, etc.)
@@ -335,7 +338,9 @@ Return ONLY valid JSON matching this schema:
 
 RULES:
 - Recognize spoken decimals like "point three five" -> 0.35, "zero point oh eight" -> 0.08, "minus fourteen point two dBm" -> -14.2 with unit "dBm".
-- Do NOT confuse wavelength (like 1310 or 1550) with the fiber number or measurement.
+- Recognize dual-wavelength speech like "fiber 12, 1310 0.35, 1550 0.28 dB" or "fiber 12, 0.35 and 0.28 dB" -> measurement1310: 0.35, measurement1550: 0.28.
+- If the speaker ONLY gives a 1550nm reading (e.g. "fiber 12 at 1550nm 0.22 dB"), set measurement1550: 0.22 and omit measurement1310.
+- Do NOT confuse wavelength numbers (1310 or 1550) with the fiber number or measurement.
 - If the speaker logs multiple fibers in one clip, return all of them in order in "readings".
 ${input.text ? `\nTRANSCRIPT / TEXT:\n${input.text}` : ''}`;
 

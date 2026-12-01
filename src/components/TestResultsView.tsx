@@ -37,9 +37,11 @@ import {
 } from '../services/excel/testResultsExport';
 import { parseFiberReadingsHybrid } from '../services/parsers/fiberTestParser';
 import {
-  evaluateFiberStatus,
+  evaluateDualWavelengthStatus,
   FIBER_STATUS_LABELS,
   FIBER_UNIT_LABELS,
+  getEntry1310,
+  getEntry1550,
   normalizeFiberKey,
   summarizeFiberTests,
   type FiberMeasurementUnit,
@@ -62,7 +64,21 @@ interface SpeechRecognitionLike {
   stop(): void;
 }
 
-const WAVELENGTH_PRESETS = ['1310nm', '1550nm', '1310/1550nm', '850nm', '1300nm', '1625nm'];
+const WAVELENGTH_PRESETS = ['1310/1550nm', '1310nm', '1550nm', '850nm', '1300nm', '1625nm'];
+
+function formatDualSummary(
+  m1310: number | undefined,
+  m1550: number | undefined,
+  unit: FiberMeasurementUnit,
+): string {
+  if (m1310 !== undefined && m1550 !== undefined) {
+    return `1310nm ${m1310} / 1550nm ${m1550} ${unit}`;
+  }
+  if (m1550 !== undefined) {
+    return `1550nm ${m1550} ${unit}`;
+  }
+  return `1310nm ${m1310 ?? '—'} ${unit}`;
+}
 
 function formatShortTime(iso: string): string {
   try {
@@ -171,9 +187,9 @@ export const TestResultsView: React.FC = () => {
 
   // Structured entry form state
   const [fiberNumber, setFiberNumber] = useState('');
-  const [measurement, setMeasurement] = useState('');
+  const [measurement1310, setMeasurement1310] = useState('');
+  const [measurement1550, setMeasurement1550] = useState('');
   const [unit, setUnit] = useState<FiberMeasurementUnit>('dB');
-  const [wavelength, setWavelength] = useState('');
   const [isRetest, setIsRetest] = useState(false);
   const [statusOverride, setStatusOverride] = useState<'auto' | FiberTestStatus>('auto');
   const [notes, setNotes] = useState('');
@@ -185,13 +201,12 @@ export const TestResultsView: React.FC = () => {
   useEffect(() => {
     if (selectedSite) {
       setUnit(selectedSite.defaultUnit);
-      setWavelength(selectedSite.wavelength ?? '');
     }
     setPendingVoiceBatch([]);
     setLastSavedIds([]);
     setStatusMsg(null);
     setErrorMsg(null);
-  }, [selectedSiteId, selectedSite?.defaultUnit, selectedSite?.wavelength]);
+  }, [selectedSiteId, selectedSite?.defaultUnit]);
 
   // Table view controls
   const [viewMode, setViewMode] = useState<'by_fiber' | 'full_log'>('by_fiber');
@@ -247,19 +262,44 @@ export const TestResultsView: React.FC = () => {
       const attemptNumber = prevAttempts + 1;
       attemptMap.set(key, attemptNumber);
 
+      const m1310 =
+        r.measurement1310 !== undefined
+          ? r.measurement1310
+          : r.measurement1550 === undefined
+            ? r.measurement
+            : undefined;
+      const m1550 = r.measurement1550;
+      const primaryMeasurement = m1310 ?? m1550 ?? 0;
+
       const resolvedUnit = r.unit ?? selectedSite.defaultUnit;
       const resolvedRetest = Boolean(r.isRetest || prevAttempts > 0);
       const resolvedStatus =
-        r.status ?? evaluateFiberStatus(r.measurement, resolvedUnit, selectedSite.passThreshold);
+        r.status ??
+        evaluateDualWavelengthStatus(
+          m1310,
+          m1550,
+          resolvedUnit,
+          selectedSite.passThreshold,
+          selectedSite.passThreshold1550,
+        );
+      const resolvedWavelength =
+        r.wavelength ||
+        (m1310 !== undefined && m1550 !== undefined
+          ? '1310/1550nm'
+          : m1550 !== undefined
+            ? '1550nm'
+            : selectedSite.wavelength || '1310nm');
 
       created.push({
         id: createId('ftest'),
         customerId: selectedCustomer.id,
         testSiteId: selectedSite.id,
         fiberNumber: cleanFiber,
-        measurement: r.measurement,
+        measurement: primaryMeasurement,
+        measurement1310: m1310,
+        measurement1550: m1550,
         unit: resolvedUnit,
-        wavelength: r.wavelength || selectedSite.wavelength || undefined,
+        wavelength: resolvedWavelength,
         isRetest: resolvedRetest,
         attemptNumber,
         status: resolvedStatus,
@@ -278,11 +318,21 @@ export const TestResultsView: React.FC = () => {
     return created;
   };
 
-  const applySingleReadingToForm = (r: ParsedFiberReading, method: 'voice' | 'manual', transcript?: string) => {
+  const applySingleReadingToForm = (
+    r: ParsedFiberReading,
+    method: 'voice' | 'manual',
+    transcript?: string,
+  ) => {
+    const m1310 =
+      r.measurement1310 !== undefined
+        ? r.measurement1310
+        : r.measurement1550 === undefined
+          ? r.measurement
+          : undefined;
     setFiberNumber(r.fiberNumber);
-    setMeasurement(String(r.measurement));
+    setMeasurement1310(m1310 !== undefined ? String(m1310) : '');
+    setMeasurement1550(r.measurement1550 !== undefined ? String(r.measurement1550) : '');
     setUnit(r.unit ?? selectedSite?.defaultUnit ?? 'dB');
-    if (r.wavelength) setWavelength(r.wavelength);
     setIsRetest(Boolean(r.isRetest));
     setStatusOverride(r.status ?? 'auto');
     setNotes(r.notes ?? '');
@@ -301,7 +351,7 @@ export const TestResultsView: React.FC = () => {
     if (readings.length === 0) {
       setErrorMsg(
         warning ||
-          'Could not detect a fiber number and measurement. Try: "Fiber 12, 0.35 dB, cleaned connector".',
+          'Could not detect a fiber number and measurement. Try: "Fiber 12, 0.35 and 0.28 dB, cleaned connector".',
       );
       return;
     }
@@ -311,7 +361,7 @@ export const TestResultsView: React.FC = () => {
       const summaryText = saved
         .map(
           (s) =>
-            `Fiber ${s.fiberNumber}: ${s.measurement} ${s.unit}${s.attemptNumber > 1 ? ` (Retest #${s.attemptNumber - 1})` : ''}`,
+            `Fiber ${s.fiberNumber}: ${formatDualSummary(getEntry1310(s), getEntry1550(s), s.unit)}${s.attemptNumber > 1 ? ` (Retest #${s.attemptNumber - 1})` : ''}`,
         )
         .join(' • ');
       setStatusMsg(`Logged via ${engineLabel}: ${summaryText}`);
@@ -498,17 +548,23 @@ export const TestResultsView: React.FC = () => {
     e.preventDefault();
     if (!selectedSite || !selectedCustomer) return;
     const cleanFiber = fiberNumber.trim();
-    const numVal = Number.parseFloat(measurement);
-    if (!cleanFiber || !Number.isFinite(numVal)) {
-      setErrorMsg('Enter both a fiber number and numeric measurement.');
+    const val1310 = measurement1310.trim() ? Number.parseFloat(measurement1310) : undefined;
+    const val1550 = measurement1550.trim() ? Number.parseFloat(measurement1550) : undefined;
+    const has1310 = val1310 !== undefined && Number.isFinite(val1310);
+    const has1550 = val1550 !== undefined && Number.isFinite(val1550);
+
+    if (!cleanFiber || (!has1310 && !has1550)) {
+      setErrorMsg('Enter a fiber number and at least one measurement (1310nm or 1550nm).');
       return;
     }
 
     const reading: ParsedFiberReading = {
       fiberNumber: cleanFiber,
-      measurement: numVal,
+      measurement: has1310 ? val1310 : val1550,
+      measurement1310: has1310 ? val1310 : undefined,
+      measurement1550: has1550 ? val1550 : undefined,
       unit,
-      wavelength: wavelength.trim() || undefined,
+      wavelength: has1310 && has1550 ? '1310/1550nm' : has1550 ? '1550nm' : '1310nm',
       isRetest: isRetest || existingAttemptsForDraft > 0,
       status: statusOverride === 'auto' ? undefined : statusOverride,
       notes: notes.trim() || undefined,
@@ -518,12 +574,13 @@ export const TestResultsView: React.FC = () => {
     const first = saved[0];
     setStatusMsg(
       first
-        ? `Saved Fiber ${first.fiberNumber} (${first.measurement} ${first.unit})${first.attemptNumber > 1 ? ` — Retest #${first.attemptNumber - 1}` : ''}.`
+        ? `Saved Fiber ${first.fiberNumber} (${formatDualSummary(getEntry1310(first), getEntry1550(first), first.unit)})${first.attemptNumber > 1 ? ` — Retest #${first.attemptNumber - 1}` : ''}.`
         : 'Saved.',
     );
     setErrorMsg(null);
     setFiberNumber('');
-    setMeasurement('');
+    setMeasurement1310('');
+    setMeasurement1550('');
     setIsRetest(false);
     setStatusOverride('auto');
     setNotes('');
@@ -545,11 +602,12 @@ export const TestResultsView: React.FC = () => {
     setFiberNumber(fiberNum);
     setUnit(existingUnit);
     setIsRetest(true);
-    setMeasurement('');
+    setMeasurement1310('');
+    setMeasurement1550('');
     setNotes('');
     setStatusOverride('auto');
     setEntryInputMethod('manual');
-    setStatusMsg(`Ready to log Retest for Fiber ${fiberNum} — speak or enter measurement.`);
+    setStatusMsg(`Ready to log Retest for Fiber ${fiberNum} — speak or enter 1310nm / 1550nm.`);
     setErrorMsg(null);
     measurementInputRef.current?.focus();
     measurementInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -817,11 +875,15 @@ export const TestResultsView: React.FC = () => {
               {selectedSite && (
                 <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-400">
                   {selectedSite.location && <span>{selectedSite.location}</span>}
-                  {selectedSite.wavelength && <span>λ {selectedSite.wavelength}</span>}
                   <span>Unit: {selectedSite.defaultUnit}</span>
                   {selectedSite.passThreshold !== undefined && (
                     <span className="text-emerald-300/90">
-                      Pass ≤ {selectedSite.passThreshold} {selectedSite.defaultUnit}
+                      1310nm ≤ {selectedSite.passThreshold} {selectedSite.defaultUnit}
+                    </span>
+                  )}
+                  {selectedSite.passThreshold1550 !== undefined && (
+                    <span className="text-sky-300/90">
+                      1550nm ≤ {selectedSite.passThreshold1550} {selectedSite.defaultUnit}
                     </span>
                   )}
                 </div>
@@ -925,10 +987,10 @@ export const TestResultsView: React.FC = () => {
 
                 <div className="text-xs text-slate-400">
                   <div>
-                    Try: <span className="text-slate-200">“Fiber 12, 0.35 dB, cleaned connector”</span>
+                    Try: <span className="text-slate-200">“Fiber 12, 0.35 and 0.28 dB, cleaned connector”</span>
                   </div>
                   <div>
-                    Or: <span className="text-slate-200">“Retest fiber 12, 0.18 dB, now passing”</span>
+                    Or: <span className="text-slate-200">“Retest fiber 12, 1310 0.18, 1550 0.14 dB”</span>
                   </div>
                 </div>
               </div>
@@ -962,7 +1024,7 @@ export const TestResultsView: React.FC = () => {
                     void handleQuickParse();
                   }
                 }}
-                placeholder='Type or dictate (OS voice/Superwhisper): "Fiber 4, 0.28 dB, tray 2" or multiple fibers…'
+                placeholder='Type or dictate: "Fiber 4, 0.32 and 0.24 dB, tray 2" or "Fiber 4, 1310 0.32, 1550 0.24"'
                 className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
               />
               <button
@@ -1026,7 +1088,11 @@ export const TestResultsView: React.FC = () => {
                         {r.notes && <span className="ml-2 text-slate-400">— {r.notes}</span>}
                       </span>
                       <span className="font-mono font-semibold text-emerald-400">
-                        {r.measurement} {r.unit ?? selectedSite.defaultUnit}
+                        {formatDualSummary(
+                          r.measurement1310 ?? (r.measurement1550 === undefined ? r.measurement : undefined),
+                          r.measurement1550,
+                          r.unit ?? selectedSite.defaultUnit,
+                        )}
                       </span>
                     </li>
                   ))}
@@ -1042,7 +1108,7 @@ export const TestResultsView: React.FC = () => {
               onSubmit={handleManualSubmit}
               className="grid grid-cols-2 gap-2.5 border-t border-slate-800/80 pt-3 sm:grid-cols-12"
             >
-              <div className="col-span-1 sm:col-span-2">
+              <div className="col-span-2 sm:col-span-2">
                 <label className="mb-1 block text-[11px] font-medium text-slate-400">
                   Fiber #
                 </label>
@@ -1056,18 +1122,31 @@ export const TestResultsView: React.FC = () => {
               </div>
 
               <div className="col-span-1 sm:col-span-2">
-                <label className="mb-1 block text-[11px] font-medium text-slate-400">
-                  Measurement
+                <label className="mb-1 block text-[11px] font-medium text-sky-400">
+                  1310nm ({unit})
                 </label>
                 <input
                   ref={measurementInputRef}
-                  required
                   type="number"
                   step="any"
-                  value={measurement}
-                  onChange={(e) => setMeasurement(e.target.value)}
+                  value={measurement1310}
+                  onChange={(e) => setMeasurement1310(e.target.value)}
                   placeholder="0.35"
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="col-span-1 sm:col-span-2">
+                <label className="mb-1 block text-[11px] font-medium text-violet-400">
+                  1550nm ({unit})
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  value={measurement1550}
+                  onChange={(e) => setMeasurement1550(e.target.value)}
+                  placeholder="0.28"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-sm text-white focus:border-violet-500 focus:outline-none"
                 />
               </div>
 
@@ -1102,41 +1181,33 @@ export const TestResultsView: React.FC = () => {
                 </select>
               </div>
 
-              <div className="col-span-2 sm:col-span-4">
+              <div className="col-span-2 sm:col-span-2">
                 <label className="mb-1 block text-[11px] font-medium text-slate-400">
-                  Notes (optional)
+                  Notes
                 </label>
                 <input
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Cleaned connector, splice tray 2, high bend loss…"
+                  placeholder="Connector, tray…"
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-white focus:border-sky-500 focus:outline-none"
                 />
               </div>
 
               <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 sm:col-span-12">
-                <div className="flex flex-wrap items-center gap-3">
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
-                    <input
-                      type="checkbox"
-                      checked={isRetest || existingAttemptsForDraft > 0}
-                      onChange={(e) => setIsRetest(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded accent-sky-500"
-                    />
-                    Mark as Retest
-                    {existingAttemptsForDraft > 0 && (
-                      <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
-                        Will log as Retest #{existingAttemptsForDraft}
-                      </span>
-                    )}
-                  </label>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
                   <input
-                    value={wavelength}
-                    onChange={(e) => setWavelength(e.target.value)}
-                    placeholder="Wavelength (e.g. 1310nm)"
-                    className="w-40 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-xs text-slate-200 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                    type="checkbox"
+                    checked={isRetest || existingAttemptsForDraft > 0}
+                    onChange={(e) => setIsRetest(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded accent-sky-500"
                   />
-                </div>
+                  Mark as Retest
+                  {existingAttemptsForDraft > 0 && (
+                    <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                      Will log as Retest #{existingAttemptsForDraft}
+                    </span>
+                  )}
+                </label>
 
                 <button
                   type="submit"
@@ -1166,20 +1237,26 @@ export const TestResultsView: React.FC = () => {
               label="Fail"
               value={String(summary.failCount)}
               tone={summary.failCount > 0 ? 'rose' : 'slate'}
-            />
-            <StatCard
-              label="Review"
-              value={String(summary.reviewCount)}
-              tone={summary.reviewCount > 0 ? 'amber' : 'slate'}
+              sub={summary.reviewCount > 0 ? `${summary.reviewCount} review` : undefined}
             />
             <StatCard label="Retested" value={String(summary.retestedFibers)} tone="sky" />
             <StatCard
-              label={`Avg (${selectedSite.defaultUnit})`}
-              value={summary.avgMeasurement !== null ? summary.avgMeasurement.toFixed(3) : '—'}
+              label={`Avg 1310nm`}
+              value={summary.avg1310 !== null ? summary.avg1310.toFixed(3) : '—'}
+              tone="sky"
               sub={
-                summary.minMeasurement !== null && summary.maxMeasurement !== null
-                  ? `${summary.minMeasurement} – ${summary.maxMeasurement}`
-                  : undefined
+                summary.min1310 !== null && summary.max1310 !== null
+                  ? `${summary.min1310} – ${summary.max1310} ${selectedSite.defaultUnit}`
+                  : selectedSite.defaultUnit
+              }
+            />
+            <StatCard
+              label={`Avg 1550nm`}
+              value={summary.avg1550 !== null ? summary.avg1550.toFixed(3) : '—'}
+              sub={
+                summary.min1550 !== null && summary.max1550 !== null
+                  ? `${summary.min1550} – ${summary.max1550} ${selectedSite.defaultUnit}`
+                  : selectedSite.defaultUnit
               }
             />
           </div>
@@ -1249,7 +1326,8 @@ export const TestResultsView: React.FC = () => {
                   <thead>
                     <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
                       <th className="py-2 pr-2">Fiber #</th>
-                      <th className="px-2 py-2 text-right">Measurement</th>
+                      <th className="px-2 py-2 text-right text-sky-400">1310nm</th>
+                      <th className="px-2 py-2 text-right text-violet-400">1550nm</th>
                       <th className="px-2 py-2 text-center">Status</th>
                       <th className="px-2 py-2 text-center">Attempts</th>
                       <th className="px-2 py-2">Notes</th>
@@ -1290,15 +1368,39 @@ export const TestResultsView: React.FC = () => {
                               </div>
                             </td>
                             <td className="px-2 py-2.5 text-right font-mono font-semibold text-slate-100">
-                              {f.latest.measurement}{' '}
-                              <span className="text-[11px] font-normal text-slate-400">
-                                {f.latest.unit}
-                              </span>
-                              {f.deltaFromInitial !== undefined && (
-                                <div className="text-[10px] font-normal text-sky-400">
-                                  Δ {f.deltaFromInitial > 0 ? '+' : ''}
-                                  {f.deltaFromInitial}
-                                </div>
+                              {f.latest1310 !== undefined ? (
+                                <>
+                                  {f.latest1310}{' '}
+                                  <span className="text-[11px] font-normal text-slate-400">
+                                    {f.latest.unit}
+                                  </span>
+                                  {f.delta1310FromInitial !== undefined && (
+                                    <div className="text-[10px] font-normal text-sky-400">
+                                      Δ {f.delta1310FromInitial > 0 ? '+' : ''}
+                                      {f.delta1310FromInitial}
+                                    </div>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="text-slate-600">—</span>
+                              )}
+                            </td>
+                            <td className="px-2 py-2.5 text-right font-mono font-semibold text-slate-100">
+                              {f.latest1550 !== undefined ? (
+                                <>
+                                  {f.latest1550}{' '}
+                                  <span className="text-[11px] font-normal text-slate-400">
+                                    {f.latest.unit}
+                                  </span>
+                                  {f.delta1550FromInitial !== undefined && (
+                                    <div className="text-[10px] font-normal text-violet-400">
+                                      Δ {f.delta1550FromInitial > 0 ? '+' : ''}
+                                      {f.delta1550FromInitial}
+                                    </div>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="text-slate-600">—</span>
                               )}
                             </td>
                             <td className="px-2 py-2.5 text-center">
@@ -1320,7 +1422,6 @@ export const TestResultsView: React.FC = () => {
                               </div>
                               <div className="text-[10px] text-slate-500">
                                 {formatShortTime(f.latest.testedAt)}
-                                {f.latest.wavelength ? ` • ${f.latest.wavelength}` : ''}
                               </div>
                             </td>
                             <td className="px-2 py-2.5 text-right">
@@ -1358,7 +1459,7 @@ export const TestResultsView: React.FC = () => {
 
                           {hasHistory && expanded && (
                             <tr className="bg-slate-950/60">
-                              <td colSpan={6} className="px-6 py-2.5">
+                              <td colSpan={7} className="px-6 py-2.5">
                                 <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                                   Test & Retest History for Fiber {f.fiberNumber}
                                 </div>
@@ -1375,7 +1476,11 @@ export const TestResultsView: React.FC = () => {
                                             : `Retest #${att.attemptNumber - 1}`}
                                         </span>
                                         <span className="font-mono font-semibold text-white">
-                                          {att.measurement} {att.unit}
+                                          {formatDualSummary(
+                                            getEntry1310(att),
+                                            getEntry1550(att),
+                                            att.unit,
+                                          )}
                                         </span>
                                         <StatusBadge status={att.status} />
                                         {att.notes && (
@@ -1420,71 +1525,92 @@ export const TestResultsView: React.FC = () => {
                     <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
                       <th className="py-2 pr-2">Fiber #</th>
                       <th className="px-2 py-2">Type</th>
-                      <th className="px-2 py-2 text-right">Reading</th>
+                      <th className="px-2 py-2 text-right text-sky-400">1310nm</th>
+                      <th className="px-2 py-2 text-right text-violet-400">1550nm</th>
                       <th className="px-2 py-2 text-center">Status</th>
                       <th className="px-2 py-2">Notes / Transcript</th>
                       <th className="px-2 py-2 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70">
-                    {filteredLogEntries.map((entry) => (
-                      <tr key={entry.id} className="hover:bg-slate-800/35">
-                        <td className="py-2 pr-2 font-mono font-semibold text-white">
-                          {entry.fiberNumber}
-                        </td>
-                        <td className="px-2 py-2">
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                              entry.attemptNumber > 1 || entry.isRetest
-                                ? 'bg-sky-500/15 text-sky-300'
-                                : 'bg-slate-800 text-slate-300'
-                            }`}
-                          >
-                            {entry.attemptNumber > 1
-                              ? `Retest #${entry.attemptNumber - 1}`
-                              : entry.isRetest
-                                ? 'Retest'
-                                : 'Initial'}
-                          </span>
-                        </td>
-                        <td className="px-2 py-2 text-right font-mono font-semibold text-white">
-                          {entry.measurement}{' '}
-                          <span className="font-normal text-slate-400">{entry.unit}</span>
-                        </td>
-                        <td className="px-2 py-2 text-center">
-                          <StatusBadge status={entry.status} />
-                        </td>
-                        <td className="max-w-sm px-2 py-2 text-slate-300">
-                          <div>{entry.notes || <span className="text-slate-600">—</span>}</div>
-                          {entry.rawTranscript && (
-                            <div className="truncate text-[10px] italic text-slate-500">
-                              “{entry.rawTranscript}”
+                    {filteredLogEntries.map((entry) => {
+                      const m1310 = getEntry1310(entry);
+                      const m1550 = getEntry1550(entry);
+                      return (
+                        <tr key={entry.id} className="hover:bg-slate-800/35">
+                          <td className="py-2 pr-2 font-mono font-semibold text-white">
+                            {entry.fiberNumber}
+                          </td>
+                          <td className="px-2 py-2">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                entry.attemptNumber > 1 || entry.isRetest
+                                  ? 'bg-sky-500/15 text-sky-300'
+                                  : 'bg-slate-800 text-slate-300'
+                              }`}
+                            >
+                              {entry.attemptNumber > 1
+                                ? `Retest #${entry.attemptNumber - 1}`
+                                : entry.isRetest
+                                  ? 'Retest'
+                                  : 'Initial'}
+                            </span>
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono font-semibold text-white">
+                            {m1310 !== undefined ? (
+                              <>
+                                {m1310}{' '}
+                                <span className="font-normal text-slate-400">{entry.unit}</span>
+                              </>
+                            ) : (
+                              <span className="text-slate-600">—</span>
+                            )}
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono font-semibold text-white">
+                            {m1550 !== undefined ? (
+                              <>
+                                {m1550}{' '}
+                                <span className="font-normal text-slate-400">{entry.unit}</span>
+                              </>
+                            ) : (
+                              <span className="text-slate-600">—</span>
+                            )}
+                          </td>
+                          <td className="px-2 py-2 text-center">
+                            <StatusBadge status={entry.status} />
+                          </td>
+                          <td className="max-w-sm px-2 py-2 text-slate-300">
+                            <div>{entry.notes || <span className="text-slate-600">—</span>}</div>
+                            {entry.rawTranscript && (
+                              <div className="truncate text-[10px] italic text-slate-500">
+                                “{entry.rawTranscript}”
+                              </div>
+                            )}
+                            <div className="text-[10px] text-slate-500">
+                              {formatShortTime(entry.testedAt)} • {entry.inputMethod}
                             </div>
-                          )}
-                          <div className="text-[10px] text-slate-500">
-                            {formatShortTime(entry.testedAt)} • {entry.inputMethod}
-                          </div>
-                        </td>
-                        <td className="px-2 py-2 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => setEditingEntry(entry)}
-                              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteEntry(entry.id)}
-                              className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td className="px-2 py-2 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setEditingEntry(entry)}
+                                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteEntry(entry.id)}
+                                className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1731,6 +1857,7 @@ const TestSiteModal: React.FC<{
     defaultUnit: FiberMeasurementUnit;
     wavelength?: string;
     passThreshold?: number;
+    passThreshold1550?: number;
     technician?: string;
     notes?: string;
   }) => Promise<void>;
@@ -1740,9 +1867,12 @@ const TestSiteModal: React.FC<{
   const [jobCode, setJobCode] = useState(initial?.jobCode ?? '');
   const [cableId, setCableId] = useState(initial?.cableId ?? '');
   const [defaultUnit, setDefaultUnit] = useState<FiberMeasurementUnit>(initial?.defaultUnit ?? 'dB');
-  const [wavelength, setWavelength] = useState(initial?.wavelength ?? '1310nm');
+  const [wavelength, setWavelength] = useState(initial?.wavelength ?? '1310/1550nm');
   const [passThreshold, setPassThreshold] = useState(
     initial?.passThreshold !== undefined ? String(initial.passThreshold) : '',
+  );
+  const [passThreshold1550, setPassThreshold1550] = useState(
+    initial?.passThreshold1550 !== undefined ? String(initial.passThreshold1550) : '',
   );
   const [technician, setTechnician] = useState(initial?.technician ?? '');
   const [notes, setNotes] = useState(initial?.notes ?? '');
@@ -1754,6 +1884,9 @@ const TestSiteModal: React.FC<{
     setSaving(true);
     try {
       const parsedThresh = passThreshold.trim() ? Number.parseFloat(passThreshold) : undefined;
+      const parsedThresh1550 = passThreshold1550.trim()
+        ? Number.parseFloat(passThreshold1550)
+        : undefined;
       await onSave({
         name: name.trim(),
         location: location.trim() || undefined,
@@ -1763,6 +1896,10 @@ const TestSiteModal: React.FC<{
         wavelength: wavelength.trim() || undefined,
         passThreshold:
           parsedThresh !== undefined && Number.isFinite(parsedThresh) ? parsedThresh : undefined,
+        passThreshold1550:
+          parsedThresh1550 !== undefined && Number.isFinite(parsedThresh1550)
+            ? parsedThresh1550
+            : undefined,
         technician: technician.trim() || undefined,
         notes: notes.trim() || undefined,
       });
@@ -1874,21 +2011,31 @@ const TestSiteModal: React.FC<{
             </datalist>
           </div>
 
-          <div className="sm:col-span-2">
-            <label className="mb-1 block text-xs font-medium text-slate-300">
-              Auto Pass/Fail Threshold ({defaultUnit}) — optional
+          <div>
+            <label className="mb-1 block text-xs font-medium text-sky-400">
+              1310nm Pass Threshold ({defaultUnit})
             </label>
             <input
               type="number"
               step="any"
               value={passThreshold}
               onChange={(e) => setPassThreshold(e.target.value)}
-              placeholder={
-                defaultUnit === 'dBm'
-                  ? 'Min passing power e.g. -20'
-                  : 'Max passing loss e.g. 0.50'
-              }
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-white focus:border-emerald-500 focus:outline-none"
+              placeholder={defaultUnit === 'dBm' ? 'e.g. -20' : 'e.g. 0.50'}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-violet-400">
+              1550nm Pass Threshold ({defaultUnit})
+            </label>
+            <input
+              type="number"
+              step="any"
+              value={passThreshold1550}
+              onChange={(e) => setPassThreshold1550(e.target.value)}
+              placeholder={defaultUnit === 'dBm' ? 'Optional (uses 1310)' : 'Optional (uses 1310)'}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-white focus:border-violet-500 focus:outline-none"
             />
           </div>
 
@@ -1930,24 +2077,31 @@ const EditReadingModal: React.FC<{
   onClose: () => void;
   onSave: (updated: FiberTestEntry) => Promise<void>;
 }> = ({ entry, onClose, onSave }) => {
+  const initial1310 = getEntry1310(entry);
+  const initial1550 = getEntry1550(entry);
   const [fiberNumber, setFiberNumber] = useState(entry.fiberNumber);
-  const [measurement, setMeasurement] = useState(String(entry.measurement));
+  const [val1310, setVal1310] = useState(initial1310 !== undefined ? String(initial1310) : '');
+  const [val1550, setVal1550] = useState(initial1550 !== undefined ? String(initial1550) : '');
   const [unit, setUnit] = useState<FiberMeasurementUnit>(entry.unit);
-  const [wavelength, setWavelength] = useState(entry.wavelength ?? '');
   const [status, setStatus] = useState<FiberTestStatus>(entry.status);
   const [isRetest, setIsRetest] = useState(entry.isRetest);
   const [notes, setNotes] = useState(entry.notes ?? '');
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const num = Number.parseFloat(measurement);
-    if (!fiberNumber.trim() || !Number.isFinite(num)) return;
+    const n1310 = val1310.trim() ? Number.parseFloat(val1310) : undefined;
+    const n1550 = val1550.trim() ? Number.parseFloat(val1550) : undefined;
+    const has1310 = n1310 !== undefined && Number.isFinite(n1310);
+    const has1550 = n1550 !== undefined && Number.isFinite(n1550);
+    if (!fiberNumber.trim() || (!has1310 && !has1550)) return;
     await onSave({
       ...entry,
       fiberNumber: fiberNumber.trim(),
-      measurement: num,
+      measurement: has1310 ? n1310 : n1550!,
+      measurement1310: has1310 ? n1310 : undefined,
+      measurement1550: has1550 ? n1550 : undefined,
       unit,
-      wavelength: wavelength.trim() || undefined,
+      wavelength: has1310 && has1550 ? '1310/1550nm' : has1550 ? '1550nm' : '1310nm',
       status,
       isRetest,
       notes: notes.trim() || undefined,
@@ -1971,7 +2125,7 @@ const EditReadingModal: React.FC<{
         </div>
 
         <form onSubmit={submit} className="grid grid-cols-2 gap-3">
-          <div>
+          <div className="col-span-2">
             <label className="mb-1 block text-xs font-medium text-slate-300">Fiber #</label>
             <input
               required
@@ -1981,14 +2135,25 @@ const EditReadingModal: React.FC<{
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-300">Measurement</label>
+            <label className="mb-1 block text-xs font-medium text-sky-400">1310nm ({unit})</label>
             <input
-              required
               type="number"
               step="any"
-              value={measurement}
-              onChange={(e) => setMeasurement(e.target.value)}
+              value={val1310}
+              onChange={(e) => setVal1310(e.target.value)}
+              placeholder="0.35"
               className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-violet-400">1550nm ({unit})</label>
+            <input
+              type="number"
+              step="any"
+              value={val1550}
+              onChange={(e) => setVal1550(e.target.value)}
+              placeholder="0.28"
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-white focus:border-violet-500 focus:outline-none"
             />
           </div>
           <div>
@@ -2017,16 +2182,7 @@ const EditReadingModal: React.FC<{
               <option value="needs_review">Needs Review</option>
             </select>
           </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-300">Wavelength</label>
-            <input
-              value={wavelength}
-              onChange={(e) => setWavelength(e.target.value)}
-              placeholder="1310nm"
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
-            />
-          </div>
-          <div className="flex items-end pb-2">
+          <div className="col-span-2">
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
               <input
                 type="checkbox"

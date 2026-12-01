@@ -459,7 +459,8 @@ export interface TestSite {
   cableId?: string;
   defaultUnit: FiberMeasurementUnit;
   wavelength?: string;
-  passThreshold?: number;
+  passThreshold?: number; // 1310nm (or general) pass threshold
+  passThreshold1550?: number; // Optional separate 1550nm pass threshold
   technician?: string;
   notes?: string;
   createdAt: string;
@@ -472,7 +473,9 @@ export interface FiberTestEntry {
   customerId: string;
   testSiteId: string;
   fiberNumber: string;
-  measurement: number;
+  measurement: number; // Primary numeric reading (1310nm if present, else 1550nm) for backward compat
+  measurement1310?: number;
+  measurement1550?: number;
   unit: FiberMeasurementUnit;
   wavelength?: string;
   isRetest: boolean;
@@ -487,17 +490,57 @@ export interface FiberTestEntry {
   deletedAt?: string;
 }
 
-export const ParsedFiberReadingSchema = z.object({
-  fiberNumber: z.string().min(1),
-  measurement: z.number(),
-  unit: z.enum(['dB', 'dBm', 'm', 'ft', 'km', 'other']).optional(),
-  wavelength: z.string().optional(),
-  isRetest: z.boolean().optional(),
-  status: z.enum(['pass', 'fail', 'needs_review']).optional(),
-  notes: z.string().optional(),
-});
+export const ParsedFiberReadingSchema = z
+  .object({
+    fiberNumber: z.string().min(1),
+    measurement: z.number().optional(),
+    measurement1310: z.number().optional(),
+    measurement1550: z.number().optional(),
+    unit: z.enum(['dB', 'dBm', 'm', 'ft', 'km', 'other']).optional(),
+    wavelength: z.string().optional(),
+    isRetest: z.boolean().optional(),
+    status: z.enum(['pass', 'fail', 'needs_review']).optional(),
+    notes: z.string().optional(),
+  })
+  .refine(
+    (v) =>
+      v.measurement !== undefined ||
+      v.measurement1310 !== undefined ||
+      v.measurement1550 !== undefined,
+    { message: 'At least one measurement (1310nm or 1550nm) is required' },
+  );
 
 export type ParsedFiberReading = z.infer<typeof ParsedFiberReadingSchema>;
+
+export function getEntry1310(entry: Pick<FiberTestEntry, 'measurement' | 'measurement1310' | 'measurement1550' | 'wavelength'>): number | undefined {
+  if (entry.measurement1310 !== undefined) return entry.measurement1310;
+  // Legacy single-measurement record that explicitly targeted 1550nm only
+  if (
+    entry.measurement1550 === undefined &&
+    entry.wavelength &&
+    /1550/.test(entry.wavelength) &&
+    !/1310/.test(entry.wavelength)
+  ) {
+    return undefined;
+  }
+  if (entry.measurement1550 !== undefined && entry.measurement1310 === undefined) {
+    return undefined;
+  }
+  return entry.measurement;
+}
+
+export function getEntry1550(entry: Pick<FiberTestEntry, 'measurement' | 'measurement1310' | 'measurement1550' | 'wavelength'>): number | undefined {
+  if (entry.measurement1550 !== undefined) return entry.measurement1550;
+  if (
+    entry.measurement1310 === undefined &&
+    entry.wavelength &&
+    /1550/.test(entry.wavelength) &&
+    !/1310/.test(entry.wavelength)
+  ) {
+    return entry.measurement;
+  }
+  return undefined;
+}
 
 export const FIBER_UNIT_LABELS: Record<FiberMeasurementUnit, string> = {
   dB: 'dB (Loss)',
@@ -538,6 +581,30 @@ export function evaluateFiberStatus(
   return Math.abs(measurement) <= Math.abs(passThreshold) ? 'pass' : 'fail';
 }
 
+export function evaluateDualWavelengthStatus(
+  measurement1310: number | undefined,
+  measurement1550: number | undefined,
+  unit: FiberMeasurementUnit,
+  passThreshold1310?: number,
+  passThreshold1550?: number,
+): FiberTestStatus {
+  const t1310 = passThreshold1310;
+  const t1550 = passThreshold1550 ?? passThreshold1310;
+  if (
+    measurement1310 !== undefined &&
+    evaluateFiberStatus(measurement1310, unit, t1310) === 'fail'
+  ) {
+    return 'fail';
+  }
+  if (
+    measurement1550 !== undefined &&
+    evaluateFiberStatus(measurement1550, unit, t1550) === 'fail'
+  ) {
+    return 'fail';
+  }
+  return 'pass';
+}
+
 export interface FiberLatestSummary {
   fiberKey: string;
   fiberNumber: string;
@@ -545,7 +612,13 @@ export interface FiberLatestSummary {
   initial: FiberTestEntry;
   attempts: FiberTestEntry[];
   retestCount: number;
+  latest1310?: number;
+  latest1550?: number;
+  initial1310?: number;
+  initial1550?: number;
   deltaFromInitial?: number;
+  delta1310FromInitial?: number;
+  delta1550FromInitial?: number;
 }
 
 export interface SiteTestSummary {
@@ -560,6 +633,33 @@ export interface SiteTestSummary {
   minMeasurement: number | null;
   maxMeasurement: number | null;
   avgMeasurement: number | null;
+  min1310: number | null;
+  max1310: number | null;
+  avg1310: number | null;
+  min1550: number | null;
+  max1550: number | null;
+  avg1550: number | null;
+}
+
+function computeNumericStats(values: number[]): {
+  min: number | null;
+  max: number | null;
+  avg: number | null;
+} {
+  if (values.length === 0) return { min: null, max: null, avg: null };
+  let min = values[0];
+  let max = values[0];
+  let sum = 0;
+  for (const v of values) {
+    if (v < min) min = v;
+    if (v > max) max = v;
+    sum += v;
+  }
+  return {
+    min,
+    max,
+    avg: Math.round((sum / values.length + Number.EPSILON) * 1000) / 1000,
+  };
 }
 
 export function summarizeFiberTests(entries: FiberTestEntry[]): SiteTestSummary {
@@ -583,10 +683,28 @@ export function summarizeFiberTests(entries: FiberTestEntry[]): SiteTestSummary 
       const initial = sorted[0];
       const latest = sorted[sorted.length - 1];
       const retestCount = Math.max(0, sorted.length - 1);
-      const deltaFromInitial =
-        sorted.length > 1
-          ? Math.round((latest.measurement - initial.measurement + Number.EPSILON) * 1000) / 1000
+
+      const initial1310 = getEntry1310(initial);
+      const initial1550 = getEntry1550(initial);
+      const latest1310 = getEntry1310(latest);
+      const latest1550 = getEntry1550(latest);
+
+      const roundDelta = (a: number, b: number) =>
+        Math.round((a - b + Number.EPSILON) * 1000) / 1000;
+
+      const delta1310FromInitial =
+        sorted.length > 1 && latest1310 !== undefined && initial1310 !== undefined
+          ? roundDelta(latest1310, initial1310)
           : undefined;
+      const delta1550FromInitial =
+        sorted.length > 1 && latest1550 !== undefined && initial1550 !== undefined
+          ? roundDelta(latest1550, initial1550)
+          : undefined;
+      const deltaFromInitial =
+        delta1310FromInitial ??
+        delta1550FromInitial ??
+        (sorted.length > 1 ? roundDelta(latest.measurement, initial.measurement) : undefined);
+
       return {
         fiberKey,
         fiberNumber: latest.fiberNumber,
@@ -594,7 +712,13 @@ export function summarizeFiberTests(entries: FiberTestEntry[]): SiteTestSummary 
         initial,
         attempts: sorted,
         retestCount,
+        latest1310,
+        latest1550,
+        initial1310,
+        initial1550,
         deltaFromInitial,
+        delta1310FromInitial,
+        delta1550FromInitial,
       };
     })
     .sort((a, b) => compareFiberNumbers(a.fiberNumber, b.fiberNumber));
@@ -603,9 +727,9 @@ export function summarizeFiberTests(entries: FiberTestEntry[]): SiteTestSummary 
   let failCount = 0;
   let reviewCount = 0;
   let retestedFibers = 0;
-  let sum = 0;
-  let minMeasurement: number | null = null;
-  let maxMeasurement: number | null = null;
+  const allPrimary: number[] = [];
+  const all1310: number[] = [];
+  const all1550: number[] = [];
 
   for (const f of fibers) {
     if (f.latest.status === 'pass') passCount++;
@@ -614,14 +738,14 @@ export function summarizeFiberTests(entries: FiberTestEntry[]): SiteTestSummary 
 
     if (f.retestCount > 0 || f.latest.isRetest) retestedFibers++;
 
-    const val = f.latest.measurement;
-    sum += val;
-    if (minMeasurement === null || val < minMeasurement) minMeasurement = val;
-    if (maxMeasurement === null || val > maxMeasurement) maxMeasurement = val;
+    allPrimary.push(f.latest.measurement);
+    if (f.latest1310 !== undefined) all1310.push(f.latest1310);
+    if (f.latest1550 !== undefined) all1550.push(f.latest1550);
   }
 
-  const avgMeasurement =
-    fibers.length > 0 ? Math.round((sum / fibers.length + Number.EPSILON) * 1000) / 1000 : null;
+  const primaryStats = computeNumericStats(allPrimary);
+  const stats1310 = computeNumericStats(all1310);
+  const stats1550 = computeNumericStats(all1550);
 
   return {
     fibers,
@@ -632,8 +756,14 @@ export function summarizeFiberTests(entries: FiberTestEntry[]): SiteTestSummary 
     passCount,
     failCount,
     reviewCount,
-    minMeasurement,
-    maxMeasurement,
-    avgMeasurement,
+    minMeasurement: primaryStats.min,
+    maxMeasurement: primaryStats.max,
+    avgMeasurement: primaryStats.avg,
+    min1310: stats1310.min,
+    max1310: stats1310.max,
+    avg1310: stats1310.avg,
+    min1550: stats1550.min,
+    max1550: stats1550.max,
+    avg1550: stats1550.avg,
   };
 }
