@@ -89,3 +89,48 @@ export async function previewSpreadsheetBlob(
 
   return sheets;
 }
+
+/**
+ * Serializes edited sheet data back into an .xlsx or .csv Blob so users can view AND
+ * update project manuscript spreadsheets directly inside SiteTrac without downloading!
+ */
+export async function saveSheetsToBlob(
+  sheets: SheetPreviewData[],
+  filename: string,
+): Promise<Blob> {
+  if (filename.toLowerCase().endsWith('.csv')) {
+    const first = sheets[0]?.rows ?? [];
+    const csv = first
+      .map((row) =>
+        row
+          .map((cell) => {
+            const s = String(cell ?? '');
+            return s.includes(',') || s.includes('"') || s.includes('\n')
+              ? `"${s.replace(/"/g, '""')}"`
+              : s;
+          })
+          .join(','),
+      )
+      .join('\n');
+    return new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  }
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'SiteTrac';
+  wb.modified = new Date();
+
+  for (const sheet of sheets) {
+    const ws = wb.addWorksheet(sheet.name || 'Sheet1');
+    for (let r = 0; r < sheet.rows.length; r++) {
+      const row = ws.addRow(sheet.rows[r]);
+      if (r === 0) {
+        row.font = { bold: true };
+      }
+    }
+  }
+
+  const buffer = await wb.xlsx.writeBuffer();
+  return new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+}

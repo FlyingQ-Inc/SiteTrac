@@ -3,7 +3,10 @@ import {
   buildJobExpenseWorkbook,
   exportJobExpensesToXlsxBlob,
 } from '../src/services/excel/expenseExport';
-import { previewSpreadsheetBlob } from '../src/services/excel/manuscriptPreview';
+import {
+  previewSpreadsheetBlob,
+  saveSheetsToBlob,
+} from '../src/services/excel/manuscriptPreview';
 import { buildSiteTripIcs } from '../src/services/google/calendarSync';
 import type { Booking, Expense, SiteTrip } from '../src/types/models';
 
@@ -157,6 +160,12 @@ describe('Excel export, manuscript preview, and .ics calendar generation', () =>
     // Net total should equal 500 + 450 - 450 + 44.5 = 544.5
     const flatSummary = preview[0].rows.flat();
     expect(flatSummary).toContain('544.5');
+
+    // In-app edit & save round-trip without downloading
+    preview[0].rows[0][0] = 'Edited In-App Title';
+    const savedBlob = await saveSheetsToBlob(preview, 'Midland_Expenses.xlsx');
+    const reopened = await previewSpreadsheetBlob(savedBlob, 'Midland_Expenses.xlsx');
+    expect(reopened[0].rows[0][0]).toBe('Edited In-App Title');
   });
 
   it('generates RFC 5545 .ics marking cancelled bookings with STATUS:CANCELLED', () => {

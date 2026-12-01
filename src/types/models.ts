@@ -4,6 +4,9 @@ export type TripStatus = 'upcoming' | 'active' | 'completed' | 'archived';
 export type BookingType = 'flight' | 'hotel' | 'car';
 export type BookingStatus = 'active' | 'modified' | 'cancelled';
 
+/** Reserved siteTripId for receipts that haven't been assigned to a specific work site yet. */
+export const UNCLASSIFIED_SITE_ID = '__unclassified__';
+
 export interface FlightDetails {
   type: 'flight';
   airline: string;
@@ -149,7 +152,7 @@ export type ExpenseCategory =
   | 'supplies'
   | 'other';
 
-export type ExpenseInputMethod = 'text' | 'image' | 'voice' | 'email_sync';
+export type ExpenseInputMethod = 'text' | 'image' | 'voice' | 'email_sync' | 'keep_note';
 export type ExpenseReviewStatus = 'confirmed' | 'needs_review';
 
 export interface Expense {

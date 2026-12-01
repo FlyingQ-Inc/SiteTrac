@@ -593,3 +593,82 @@ export function parseExpenseTextDeterministic(
     notes: text,
   };
 }
+
+/**
+ * Extracts raw plain text from a Google Keep Takeout .json, .html, or .txt/.md export
+ * (or passes through pasted Keep text directly).
+ */
+export function extractTextFromKeepExport(raw: string, filename?: string): string {
+  const lower = (filename ?? '').toLowerCase();
+  const trimmed = raw.trim();
+
+  if (lower.endsWith('.json') || (trimmed.startsWith('{') && trimmed.endsWith('}'))) {
+    try {
+      const obj = JSON.parse(trimmed) as {
+        title?: string;
+        textContent?: string;
+        listContent?: Array<{ text?: string; isChecked?: boolean }>;
+      };
+      const lines: string[] = [];
+      if (obj.title) lines.push(obj.title);
+      if (obj.textContent) lines.push(obj.textContent);
+      if (Array.isArray(obj.listContent)) {
+        for (const item of obj.listContent) {
+          if (item.text) lines.push(item.text);
+        }
+      }
+      if (lines.length > 0) return lines.join('\n');
+    } catch {
+      // Fall through to raw text
+    }
+  }
+
+  if (lower.endsWith('.html') || lower.endsWith('.htm') || /<html|<body|<div/i.test(trimmed)) {
+    return trimmed
+      .replace(/<style[\s\S]*?<\/style>/gi, '\n')
+      .replace(/<script[\s\S]*?<\/script>/gi, '\n')
+      .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6])[^>]*>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&#39;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n{2,}/g, '\n')
+      .trim();
+  }
+
+  return trimmed;
+}
+
+/**
+ * Deterministic offline parser for Google Keep notes (single or multi-line receipt lists).
+ * Handles bullets (-, *, •) and Keep checkboxes ([ ], [x], ☐, ☑).
+ */
+export function parseKeepNoteDeterministic(
+  rawText: string,
+  siteNames: string[] = [],
+): ParsedExpense[] {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^[\s\-*•☐☑✓✔\[\]xX]+/, '').trim())
+    .filter((l) => l.length > 0);
+
+  const results: ParsedExpense[] = [];
+  for (const line of lines) {
+    // Only treat lines containing a price/number as receipt entries (skips note title headers!)
+    if (!/\$?\d+(?:\.\d{1,2})?\b/.test(line)) continue;
+    const parsed = parseExpenseTextDeterministic(line, siteNames);
+    if (parsed && parsed.amount > 0) {
+      results.push(parsed);
+    }
+  }
+
+  // Fallback: if no single line had an amount, try parsing the whole note as one receipt
+  if (results.length === 0) {
+    const whole = parseExpenseTextDeterministic(rawText, siteNames);
+    if (whole && whole.amount > 0) results.push(whole);
+  }
+
+  return results;
+}

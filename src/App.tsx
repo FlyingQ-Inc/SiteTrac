@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Cloud,
   History,
+  Inbox,
   Loader2,
   Mail,
   Plus,
@@ -18,7 +19,7 @@ import {
 } from 'lucide-react';
 import { createId, db, getSettings, nowIso } from './db/database';
 import { EmailImportView } from './components/EmailImportView';
-import { ExpenseReviewCard } from './components/ExpenseReviewCard';
+import { ReceiptsInboxView } from './components/ReceiptsInboxView';
 import { SettingsView } from './components/SettingsView';
 import { SiteDetailView } from './components/SiteDetailView';
 import { SiteModal } from './components/SiteModal';
@@ -32,6 +33,7 @@ import {
   computeSiteFinancials,
   isCurrentSiteTrip,
   splitSitesByTimeframe,
+  UNCLASSIFIED_SITE_ID,
   type SiteTrip,
 } from './types/models';
 
@@ -104,22 +106,33 @@ export const App: React.FC = () => {
     ) ?? [];
 
   const pendingReviews = useMemo(
-    () => allExpenses.filter((e) => e.reviewStatus === 'needs_review'),
-    [allExpenses],
+    () =>
+      allExpenses.filter(
+        (e) =>
+          e.reviewStatus === 'needs_review' ||
+          e.siteTripId === UNCLASSIFIED_SITE_ID ||
+          !sites.some((s) => s.id === e.siteTripId && s.siteName !== 'Unassigned Travel Receipts'),
+      ),
+    [allExpenses, sites],
+  );
+
+  const visibleSites = useMemo(
+    () => sites.filter((s) => s.siteName !== 'Unassigned Travel Receipts'),
+    [sites],
   );
 
   const siteMap = useMemo(() => new Map(sites.map((s) => [s.id, s])), [sites]);
 
   const filteredSites = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return sites;
-    return sites.filter(
+    if (!q) return visibleSites;
+    return visibleSites.filter(
       (s) =>
         s.siteName.toLowerCase().includes(q) ||
         (s.jobCode && s.jobCode.toLowerCase().includes(q)) ||
         (s.location && s.location.toLowerCase().includes(q)),
     );
-  }, [sites, search]);
+  }, [visibleSites, search]);
 
   const { currentAndUpcoming, past } = useMemo(
     () => splitSitesByTimeframe(filteredSites),
@@ -181,8 +194,8 @@ export const App: React.FC = () => {
           {(
             [
               ['sites', 'Work Sites', Briefcase, 0],
+              ['review', 'Receipts Inbox', Inbox, pendingReviews.length],
               ['sync', 'Gmail Sync & Import', Mail, 0],
-              ['review', 'Change Review Queue', AlertTriangle, pendingReviews.length],
               ['settings', 'Settings & Drive Sync', Settings, 0],
             ] as const
           ).map(([id, label, Icon, badge]) => (
@@ -212,7 +225,7 @@ export const App: React.FC = () => {
         <div className="flex min-h-0 flex-1 flex-col border-t border-slate-800/80 p-3">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Sites ({sites.length})
+              Sites ({visibleSites.length})
             </span>
             <button
               onClick={() => setShowNewSite(true)}
@@ -403,7 +416,7 @@ export const App: React.FC = () => {
                 </div>
               )}
 
-              {sites.length === 0 ? (
+              {visibleSites.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center">
                   <Sparkles className="mx-auto h-8 w-8 text-sky-400" />
                   <h2 className="mt-3 text-base font-semibold text-white">
@@ -612,34 +625,16 @@ export const App: React.FC = () => {
             />
           )}
 
-          {/* CROSS-SITE CHANGE REVIEW QUEUE */}
+          {/* RECEIPTS INBOX & CHANGE REVIEW QUEUE */}
           {nav === 'review' && (
-            <div className="mx-auto max-w-4xl space-y-4 p-4 sm:p-6">
-              <div>
-                <h1 className="text-xl font-bold text-white">
-                  Plan Change & Expense Review Queue
-                </h1>
-                <p className="mt-1 text-xs text-slate-400">
-                  Whenever a flight, hotel, or rental car is cancelled or modified, SiteTrac updates your schedule immediately and queues any refund, travel credit, or fee here so your job expense totals stay accurate.
-                </p>
-              </div>
-              {pendingReviews.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-slate-800 p-10 text-center text-sm text-slate-400">
-                  All caught up — no pending cancellation or schedule-change expense reviews.
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {pendingReviews.map((exp) => (
-                    <ExpenseReviewCard
-                      key={exp.id}
-                      expense={exp}
-                      siteName={siteMap.get(exp.siteTripId)?.siteName}
-                      sites={sites}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
+            <ReceiptsInboxView
+              sites={sites}
+              allExpenses={allExpenses}
+              onOpenSite={(siteId) => {
+                setSelectedSiteId(siteId);
+                setNav('sites');
+              }}
+            />
           )}
 
           {/* SETTINGS VIEW */}
@@ -651,8 +646,8 @@ export const App: React.FC = () => {
           {(
             [
               ['sites', 'Sites', Briefcase, 0],
+              ['review', 'Receipts', Inbox, pendingReviews.length],
               ['sync', 'Sync', Mail, 0],
-              ['review', 'Review', AlertTriangle, pendingReviews.length],
               ['settings', 'Settings', Settings, 0],
             ] as const
           ).map(([id, label, Icon, badge]) => (

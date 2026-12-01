@@ -5,12 +5,15 @@ import type {
   ParsedExpense,
 } from '../../types/models';
 import {
+  extractTextFromKeepExport,
   parseEmailDeterministic,
   parseExpenseTextDeterministic,
+  parseKeepNoteDeterministic,
   type RawEmailInput,
 } from './deterministicParser';
 import {
   parseEmailWithGemini,
+  parseKeepNoteWithGemini,
   parseReceiptImageWithGemini,
   parseVoiceOrTextExpenseWithGemini,
 } from './geminiParser';
@@ -146,4 +149,37 @@ export async function parseExpenseHybrid(
   }
 
   throw new Error('No expense input provided.');
+}
+
+export async function parseKeepNoteHybrid(
+  rawContent: string,
+  siteNames: string[],
+  settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
+  filename?: string,
+): Promise<{ expenses: ParsedExpense[]; engine: 'gemini' | 'offline_rules'; warning?: string }> {
+  const text = extractTextFromKeepExport(rawContent, filename);
+  if (!text.trim()) throw new Error('Keep note is empty.');
+
+  const hasGemini = Boolean(settings.geminiApiKey.trim());
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+
+  if (hasGemini && isOnline) {
+    try {
+      const items = await parseKeepNoteWithGemini(text, siteNames, settings);
+      if (items.length > 0) return { expenses: items, engine: 'gemini' };
+    } catch (err) {
+      const fallback = parseKeepNoteDeterministic(text, siteNames);
+      if (fallback.length > 0) {
+        return {
+          expenses: fallback,
+          engine: 'offline_rules',
+          warning: err instanceof Error ? err.message : 'Used offline Keep parser',
+        };
+      }
+      throw err;
+    }
+  }
+
+  const fallback = parseKeepNoteDeterministic(text, siteNames);
+  return { expenses: fallback, engine: 'offline_rules' };
 }

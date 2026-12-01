@@ -55,8 +55,51 @@ import {
 import { BookingModal } from './BookingModal';
 import { ExpenseCapturePanel } from './ExpenseCapturePanel';
 import { ExpenseReviewCard } from './ExpenseReviewCard';
+import { ImagePreviewModal } from './ImagePreviewModal';
 import { SiteModal } from './SiteModal';
 import { SpreadsheetPreviewModal } from './SpreadsheetPreviewModal';
+
+const DocImageThumb: React.FC<{ sha256: string; alt: string; onClick: () => void }> = ({
+  sha256,
+  alt,
+  onClick,
+}) => {
+  const [url, setUrl] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    let objUrl: string | null = null;
+    void db.documentBlobs.get(sha256).then((rec) => {
+      if (active && rec?.blob) {
+        objUrl = URL.createObjectURL(rec.blob);
+        setUrl(objUrl);
+      }
+    });
+    return () => {
+      active = false;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [sha256]);
+
+  if (!url) {
+    return (
+      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-violet-500/15 text-violet-400">
+        <ImageIcon className="h-5 w-5" />
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-slate-700 bg-slate-950 transition hover:border-sky-400"
+      title={`View ${alt}`}
+    >
+      <img src={url} alt={alt} className="h-full w-full object-cover" />
+    </button>
+  );
+};
 
 interface SiteDetailViewProps {
   siteTrip: SiteTrip;
@@ -93,7 +136,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   onBack,
   onDeleted,
 }) => {
-  const [tab, setTab] = useState<DetailTab>('itinerary');
+  const [tab, setTab] = useState<DetailTab>('expenses');
   const [showBookingModal, setShowBookingModal] = useState(false);
   const [editingBooking, setEditingBooking] = useState<Booking | undefined>(undefined);
   const [showEditSite, setShowEditSite] = useState(false);
@@ -102,7 +145,11 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   const [toast, setToast] = useState<string | null>(null);
   const [notesDraft, setNotesDraft] = useState(siteTrip.notes);
   const [notesSavedAt, setNotesSavedAt] = useState<string | null>(null);
-  const [previewSheet, setPreviewSheet] = useState<{ filename: string; blob: Blob } | null>(null);
+  const [previewSheet, setPreviewSheet] = useState<{
+    doc: DocumentRecord;
+    blob: Blob;
+  } | null>(null);
+  const [previewImage, setPreviewImage] = useState<{ filename: string; blob: Blob } | null>(null);
   const [replacingDocId, setReplacingDocId] = useState<string | undefined>(undefined);
   const docInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -294,18 +341,50 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
     setReplacingDocId(undefined);
   };
 
-  const openDocument = async (doc: DocumentRecord, previewIfSpreadsheet: boolean) => {
+  const openDocument = async (doc: DocumentRecord, forceDownload = false) => {
     const blobRec = await db.documentBlobs.get(doc.sha256);
     if (!blobRec) {
       notify('File binary not synced locally yet — run Google Drive sync.');
       return;
     }
+    if (forceDownload) {
+      triggerBlobDownload(blobRec.blob, doc.filename);
+      return;
+    }
+
     const isSheet = /\.(xlsx|csv)$/i.test(doc.filename);
-    if (previewIfSpreadsheet && isSheet) {
-      setPreviewSheet({ filename: doc.filename, blob: blobRec.blob });
+    const isImg =
+      doc.kind === 'receipt_image' ||
+      doc.mimeType.startsWith('image/') ||
+      /\.(png|jpe?g|webp|gif|bmp)$/i.test(doc.filename);
+    const isPdf = doc.mimeType === 'application/pdf' || /\.pdf$/i.test(doc.filename);
+
+    if (isSheet) {
+      setPreviewSheet({ doc, blob: blobRec.blob });
+      return;
+    }
+    if (isImg) {
+      setPreviewImage({ filename: doc.filename, blob: blobRec.blob });
+      return;
+    }
+    if (isPdf) {
+      const pdfUrl = URL.createObjectURL(
+        new Blob([blobRec.blob], { type: 'application/pdf' }),
+      );
+      window.open(pdfUrl, '_blank', 'noopener');
+      setTimeout(() => URL.revokeObjectURL(pdfUrl), 60_000);
       return;
     }
     triggerBlobDownload(blobRec.blob, doc.filename);
+  };
+
+  const openReceiptByDocId = async (docId: string) => {
+    const doc = await db.documents.get(docId);
+    if (!doc) {
+      notify('Linked receipt file not found.');
+      return;
+    }
+    await openDocument(doc, false);
   };
 
   const saveNotes = async () => {
@@ -408,17 +487,17 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
           </div>
         )}
 
-        {/* Sub-tabs */}
+        {/* Sub-tabs: Expenses first, Itinerary second */}
         <div className="no-print mt-4 flex gap-1 overflow-x-auto">
           {(
             [
-              ['itinerary', `Itinerary (${activeBookings.length})`],
               [
                 'expenses',
                 `Expenses (${fmtMoney(financials.netJobTotal)})${
                   reviewQueue.length > 0 ? ` • ${reviewQueue.length}!` : ''
                 }`,
               ],
+              ['itinerary', `Itinerary (${activeBookings.length})`],
               ['documents', `Docs & Excel (${documents.length})`],
               ['notes', 'Site Notes'],
             ] as const
@@ -785,19 +864,30 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                               {fmtMoney(signed)}
                             </td>
                             <td className="px-4 py-2.5 text-right">
-                              <button
-                                onClick={async () => {
-                                  const ts = nowIso();
-                                  await db.expenses.update(exp.id, {
-                                    deletedAt: ts,
-                                    updatedAt: ts,
-                                  });
-                                }}
-                                className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
-                                title="Delete expense"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                              <div className="inline-flex items-center gap-1">
+                                {exp.receiptDocumentId && (
+                                  <button
+                                    onClick={() => void openReceiptByDocId(exp.receiptDocumentId!)}
+                                    className="rounded p-1 text-sky-400 hover:bg-slate-800 hover:text-sky-300"
+                                    title="View receipt photo"
+                                  >
+                                    <ImageIcon className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  onClick={async () => {
+                                    const ts = nowIso();
+                                    await db.expenses.update(exp.id, {
+                                      deletedAt: ts,
+                                      updatedAt: ts,
+                                    });
+                                  }}
+                                  className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                                  title="Delete expense"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -854,50 +944,75 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
               <div className="space-y-2.5">
                 {documents.map((doc) => {
                   const isSheet = doc.kind === 'manuscript_xlsx' || /\.(xlsx|xls|csv)$/i.test(doc.filename);
-                  const isImg = doc.kind === 'receipt_image' || doc.mimeType.startsWith('image/');
+                  const isOpenableSheet = /\.(xlsx|csv)$/i.test(doc.filename);
+                  const isImg =
+                    doc.kind === 'receipt_image' ||
+                    doc.mimeType.startsWith('image/') ||
+                    /\.(png|jpe?g|webp|gif|bmp)$/i.test(doc.filename);
+                  const isPdf = doc.mimeType === 'application/pdf' || /\.pdf$/i.test(doc.filename);
                   const Icon = isSheet ? FileSpreadsheet : isImg ? ImageIcon : FileText;
                   return (
                     <div
                       key={doc.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-3.5"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-3.5 transition hover:border-slate-700"
                     >
-                      <div className="flex items-center gap-3">
-                        <div
-                          className={`rounded-lg p-2 ${
-                            isSheet
-                              ? 'bg-emerald-500/15 text-emerald-400'
-                              : isImg
-                                ? 'bg-violet-500/15 text-violet-400'
-                                : 'bg-sky-500/15 text-sky-400'
-                          }`}
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        {isImg ? (
+                          <DocImageThumb
+                            sha256={doc.sha256}
+                            alt={doc.filename}
+                            onClick={() => void openDocument(doc, false)}
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void openDocument(doc, false)}
+                            className={`rounded-lg p-2.5 ${
+                              isSheet
+                                ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
+                                : 'bg-sky-500/15 text-sky-400 hover:bg-sky-500/25'
+                            }`}
+                            title={`Open ${doc.filename}`}
+                          >
+                            <Icon className="h-5 w-5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void openDocument(doc, false)}
+                          className="min-w-0 text-left"
                         >
-                          <Icon className="h-5 w-5" />
-                        </div>
-                        <div>
-                          <p className="text-sm font-medium text-white">{doc.filename}</p>
+                          <p className="truncate text-sm font-medium text-white hover:text-sky-300">
+                            {doc.filename}
+                          </p>
                           <p className="text-xs text-slate-400">
                             {(doc.sizeBytes / 1024).toFixed(1)} KB • Updated{' '}
                             {doc.updatedAt.slice(0, 16).replace('T', ' ')}
                           </p>
-                        </div>
+                        </button>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
-                        {isSheet && /\.(xlsx|csv)$/i.test(doc.filename) && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(isOpenableSheet || isImg || isPdf) && (
                           <button
-                            onClick={() => void openDocument(doc, true)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/20 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-600/30"
+                            onClick={() => void openDocument(doc, false)}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium ${
+                              isOpenableSheet
+                                ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                                : 'bg-sky-600 text-white hover:bg-sky-500'
+                            }`}
                           >
                             <Eye className="h-3.5 w-3.5" />
-                            Preview
+                            Open
                           </button>
                         )}
                         <button
-                          onClick={() => void openDocument(doc, false)}
+                          onClick={() => void openDocument(doc, true)}
                           className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+                          title="Save a copy to device"
                         >
                           <Download className="h-3.5 w-3.5" />
-                          Download
+                          <span className="hidden sm:inline">Download</span>
                         </button>
                         <button
                           onClick={() => {
@@ -985,9 +1100,28 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
 
       {previewSheet && (
         <SpreadsheetPreviewModal
-          filename={previewSheet.filename}
+          filename={previewSheet.doc.filename}
           blob={previewSheet.blob}
+          onSaveUpdatedBlob={async (updatedBlob) => {
+            await saveDocumentWithBlob({
+              siteTripId: siteTrip.id,
+              kind: previewSheet.doc.kind,
+              file: updatedBlob,
+              filename: previewSheet.doc.filename,
+              replaceDocumentId: previewSheet.doc.id,
+            });
+            setPreviewSheet({ doc: previewSheet.doc, blob: updatedBlob });
+            notify(`Saved edits to ${previewSheet.doc.filename}.`);
+          }}
           onClose={() => setPreviewSheet(null)}
+        />
+      )}
+
+      {previewImage && (
+        <ImagePreviewModal
+          filename={previewImage.filename}
+          blob={previewImage.blob}
+          onClose={() => setPreviewImage(null)}
         />
       )}
     </div>

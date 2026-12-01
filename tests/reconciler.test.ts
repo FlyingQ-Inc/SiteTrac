@@ -2,15 +2,21 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { SiteTracDB } from '../src/db/database';
 import {
+  extractTextFromKeepExport,
   parseEmailDeterministic,
   parseExpenseTextDeterministic,
+  parseKeepNoteDeterministic,
 } from '../src/services/parsers/deterministicParser';
 import {
   cancelBookingManually,
   reconcileParsedBookingEvent,
 } from '../src/services/reconciler';
 import { loadSampleWorkTravelData, removeDemoSites } from '../src/services/seedDemoData';
-import { computeSiteFinancials, splitSitesByTimeframe } from '../src/types/models';
+import {
+  computeSiteFinancials,
+  splitSitesByTimeframe,
+  UNCLASSIFIED_SITE_ID,
+} from '../src/types/models';
 
 describe('SiteTrac parser & reconciliation engine', () => {
   let testDb: SiteTracDB;
@@ -357,5 +363,44 @@ describe('SiteTrac parser & reconciliation engine', () => {
     const { currentAndUpcoming, past } = splitSitesByTimeframe(remaining, '2026-12-01');
     expect(currentAndUpcoming.map((s) => s.id)).toEqual(['site_real_future']);
     expect(past.map((s) => s.id)).toEqual(['site_real_past']);
+  });
+
+  it('parses Google Keep JSON/checklist notes and routes unmatched receipts to Unclassified Inbox', async () => {
+    const keepJson = JSON.stringify({
+      title: 'Midland Trip Receipts',
+      listContent: [
+        { text: 'Shell gas $46.20', isChecked: false },
+        { text: 'Dinner at Chili’s $38.75', isChecked: true },
+        { text: 'Airport parking $24.00', isChecked: false },
+      ],
+    });
+    const extracted = extractTextFromKeepExport(keepJson, 'keep-note.json');
+    const items = parseKeepNoteDeterministic(extracted, ['Midland Substation 402']);
+    expect(items).toHaveLength(3);
+    expect(items.map((i) => i.amount)).toEqual([46.2, 38.75, 24]);
+
+    // A digital receipt outside any active trip date lands in UNCLASSIFIED_SITE_ID
+    const unmatched = await reconcileParsedBookingEvent(
+      {
+        isTravelBooking: false,
+        isExpenseReceipt: true,
+        eventType: 'expense_receipt',
+        vendor: 'DoorDash — Panda Express',
+        summary: 'DoorDash receipt ($21.50)',
+        expense: {
+          vendor: 'DoorDash — Panda Express',
+          date: '2027-03-10',
+          amount: 21.5,
+          category: 'meals',
+        },
+      },
+      { source: 'gmail', emailId: 'unmatched_dd_1' },
+      testDb,
+    );
+
+    expect(unmatched.action).toBe('expense_logged');
+    expect(unmatched.siteTrip).toBeUndefined();
+    expect(unmatched.flaggedExpenses[0].siteTripId).toBe(UNCLASSIFIED_SITE_ID);
+    expect(unmatched.flaggedExpenses[0].reviewStatus).toBe('needs_review');
   });
 });

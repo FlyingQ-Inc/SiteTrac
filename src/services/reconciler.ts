@@ -2,6 +2,7 @@ import { createId, db, nowIso, type SiteTracDB } from '../db/database';
 import {
   bookingCategory,
   roundMoney,
+  UNCLASSIFIED_SITE_ID,
   type Booking,
   type BookingDetails,
   type BookingRevision,
@@ -340,24 +341,7 @@ export async function reconcileParsedBookingEvent(
       matchedByDate = Boolean(matchedTrip);
     }
 
-    if (!matchedTrip) {
-      // Reuse or create an "Unassigned Travel Receipts" bucket so the receipt is never dropped
-      matchedTrip = trips.find((t) => t.siteName === 'Unassigned Travel Receipts');
-      if (!matchedTrip) {
-        matchedTrip = {
-          id: createId('site'),
-          siteName: 'Unassigned Travel Receipts',
-          startDate: receiptDate,
-          endDate: receiptDate,
-          status: 'active',
-          notes: 'Receipts emailed outside scheduled site dates. Reassign them to a Site in Review Queue.',
-          createdAt: ts,
-          updatedAt: ts,
-        };
-        await database.siteTrips.put(matchedTrip);
-      }
-    }
-
+    const targetSiteId = matchedTrip ? matchedTrip.id : UNCLASSIFIED_SITE_ID;
     const noteParts = [
       expPayload?.notes || meta.subject || '',
       expPayload?.tip ? `Includes $${expPayload.tip.toFixed(2)} tip` : '',
@@ -366,7 +350,7 @@ export async function reconcileParsedBookingEvent(
     const logged = await createFlaggedExpense(
       database,
       {
-        siteTripId: matchedTrip.id,
+        siteTripId: targetSiteId,
         entryType: 'charge',
         category,
         vendor,
@@ -378,7 +362,7 @@ export async function reconcileParsedBookingEvent(
         reviewStatus: matchedByDate ? 'confirmed' : 'needs_review',
         reviewReason: matchedByDate
           ? undefined
-          : `Digital receipt (${vendor}, $${amount.toFixed(2)}) arrived outside active trip dates — assign to the right Site.`,
+          : `Unclassified receipt (${vendor}, $${amount.toFixed(2)}) — sort into a Work Site.`,
         sourceEmailId: meta.emailId,
         notes: noteParts.join(' • ') || undefined,
       },
@@ -389,7 +373,9 @@ export async function reconcileParsedBookingEvent(
       action: 'expense_logged',
       siteTrip: matchedTrip,
       flaggedExpenses: [logged],
-      summary: `Logged ${vendor} receipt ($${amount.toFixed(2)}) to ${matchedTrip.siteName}`,
+      summary: matchedTrip
+        ? `Logged ${vendor} receipt ($${amount.toFixed(2)}) to ${matchedTrip.siteName}`
+        : `Sent ${vendor} receipt ($${amount.toFixed(2)}) to Unclassified Receipts`,
     };
   }
 

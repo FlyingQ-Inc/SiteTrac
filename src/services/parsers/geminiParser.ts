@@ -264,3 +264,42 @@ ${input.text ? `\nUSER INPUT:\n${input.text}` : ''}`;
   const json = await callGeminiJson(parts, settings);
   return ParsedExpenseSchema.parse(stripNulls(json));
 }
+
+/**
+ * Parses a Google Keep note (may contain 1 or many receipt lines/checklist items)
+ * into an array of structured expenses.
+ */
+export async function parseKeepNoteWithGemini(
+  noteText: string,
+  siteNames: string[],
+  settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
+): Promise<ParsedExpense[]> {
+  const today = new Date().toISOString().slice(0, 10);
+  const prompt = `You are a work travel receipt parser. Today's date is ${today}.
+The user uploaded or pasted a Google Keep note that contains ONE OR MORE expense/receipt items (possibly as a checklist or bullet list, possibly with a header/site name at the top).
+Extract EVERY expense item and return ONLY valid JSON:
+{
+  "items": [
+    {
+      "vendor": string,
+      "date": "YYYY-MM-DD" (use date from note if mentioned, else ${today}),
+      "amount": number (positive),
+      "tax": number (optional),
+      "currency": "USD",
+      "category": "airfare" | "lodging" | "rental_car" | "meals" | "fuel_parking" | "ground_transport" | "supplies" | "other",
+      "entryType": "charge" | "refund" | "travel_credit" | "change_fee" | "cancellation_fee",
+      "siteHint": string (optional; match closest from: ${siteNames.join(', ') || 'none'}),
+      "notes": string (short summary)
+    }
+  ]
+}
+
+GOOGLE KEEP NOTE:
+${noteText.slice(0, 12000)}`;
+
+  const json = stripNulls(await callGeminiJson([{ text: prompt }], settings)) as {
+    items?: unknown[];
+  };
+  const rawItems = Array.isArray(json?.items) ? json.items : [];
+  return rawItems.map((item) => ParsedExpenseSchema.parse(item));
+}
