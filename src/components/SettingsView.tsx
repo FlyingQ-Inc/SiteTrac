@@ -40,6 +40,10 @@ export const SettingsView: React.FC = () => {
     ok: boolean;
     text: string;
   } | null>(null);
+  const [driveSyncResult, setDriveSyncResult] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   const [transferCodeInput, setTransferCodeInput] = useState('');
   const [transferMsg, setTransferMsg] = useState<string | null>(null);
 
@@ -80,15 +84,18 @@ export const SettingsView: React.FC = () => {
     setBusy('drive');
     setError(null);
     setMessage(null);
+    setDriveSyncResult(null);
     try {
       const adapter = new GoogleDriveSyncAdapter();
       const res = await runBidirectionalSync(adapter);
       setSettings(await getSettings());
-      setMessage(
-        `Google Drive synced: pulled ${res.pulledRecords} records / ${res.pulledAttachments} files, pushed ${res.pushedRecords} records / ${res.pushedAttachments} files.`,
-      );
+      const okMsg = `Google Drive synced: pulled ${res.pulledRecords} record(s) / ${res.pulledAttachments} file(s), pushed ${res.pushedRecords} record(s) / ${res.pushedAttachments} file(s).`;
+      setDriveSyncResult({ ok: true, text: okMsg });
+      setMessage(okMsg);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Drive sync failed');
+      const errMsg = err instanceof Error ? err.message : 'Google Drive sync failed';
+      setDriveSyncResult({ ok: false, text: errMsg });
+      setError(errMsg);
     } finally {
       setBusy(null);
     }
@@ -151,7 +158,7 @@ export const SettingsView: React.FC = () => {
             <button
               onClick={() => {
                 signOutGoogle();
-                setGoogleSession({ connected: false });
+                setGoogleSession(getGoogleSessionInfo());
                 setMessage('Disconnected Google session.');
               }}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
@@ -197,9 +204,38 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
           {googleSession.connected && (
-            <p className="text-xs text-emerald-400">
-              Active session: {googleSession.email || 'Connected'}
-            </p>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-emerald-400">
+                Active session: {googleSession.email || 'Connected'}
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  googleSession.hasGmailScope
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-rose-500/15 text-rose-300'
+                }`}
+              >
+                Gmail {googleSession.hasGmailScope ? '✓' : '✗'}
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  googleSession.hasCalendarScope
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-rose-500/15 text-rose-300'
+                }`}
+              >
+                Calendar {googleSession.hasCalendarScope ? '✓' : '✗'}
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  googleSession.hasDriveScope
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-rose-500/15 text-rose-300'
+                }`}
+              >
+                Drive {googleSession.hasDriveScope ? '✓' : '✗'}
+              </span>
+            </div>
           )}
         </div>
 
@@ -247,6 +283,17 @@ export const SettingsView: React.FC = () => {
             )}
             Sync Drive Now
           </button>
+          {driveSyncResult && (
+            <div
+              className={`w-full rounded-lg border p-2.5 text-xs ${
+                driveSyncResult.ok
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                  : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+              }`}
+            >
+              {driveSyncResult.text}
+            </div>
+          )}
         </div>
 
         {/* Optional Local Folder / Syncthing Adapter */}
@@ -404,6 +451,7 @@ export const SettingsView: React.FC = () => {
                 googleLoginHint: settings.googleLoginHint?.trim() || '',
                 geminiApiKey: settings.geminiApiKey.trim(),
                 geminiModel: settings.geminiModel || 'gemini-3.8-flash',
+                driveFolderId: settings.driveFolderId || '',
               };
               const encoded = 'SITETRAC:' + btoa(JSON.stringify(payload));
               await navigator.clipboard.writeText(encoded);
@@ -434,6 +482,7 @@ export const SettingsView: React.FC = () => {
                   googleLoginHint: parsed.googleLoginHint ?? settings.googleLoginHint,
                   geminiApiKey: parsed.geminiApiKey ?? settings.geminiApiKey,
                   geminiModel: parsed.geminiModel ?? settings.geminiModel,
+                  driveFolderId: parsed.driveFolderId || settings.driveFolderId,
                 });
                 setSettings(updated);
                 setTransferCodeInput('');

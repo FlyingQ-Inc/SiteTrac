@@ -40,6 +40,23 @@ export class GoogleDriveSyncAdapter implements SyncStorageAdapter {
     return token;
   }
 
+  private async formatDriveError(action: string, res: Response): Promise<Error> {
+    const raw = await res.text().catch(() => '');
+    let detail = raw.slice(0, 220);
+    try {
+      const parsed = JSON.parse(raw) as { error?: { message?: string } };
+      if (parsed.error?.message) detail = parsed.error.message;
+    } catch {
+      // Keep raw text snippet
+    }
+    if (res.status === 403 && /insufficient|permission|scope/i.test(detail)) {
+      return new Error(
+        `Google Drive permission missing (403): Click "Switch Account" / "Connect Google" and make sure the Google Drive checkbox is checked on Google's permission screen.`,
+      );
+    }
+    return new Error(`Google Drive ${action} failed (${res.status}): ${detail || 'Unknown error'}`);
+  }
+
   private async listChildren(parentId: string): Promise<DriveFileEntry[]> {
     const token = this.getToken();
     const files: DriveFileEntry[] = [];
@@ -52,7 +69,7 @@ export class GoogleDriveSyncAdapter implements SyncStorageAdapter {
       }`;
       const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
       if (!res.ok) {
-        throw new Error(`Google Drive list failed (${res.status})`);
+        throw await this.formatDriveError('list', res);
       }
       const data = (await res.json()) as { files?: DriveFileEntry[]; nextPageToken?: string };
       for (const f of data.files ?? []) files.push(f);
@@ -71,14 +88,17 @@ export class GoogleDriveSyncAdapter implements SyncStorageAdapter {
     ];
     if (parentId) qParts.push(`'${parentId}' in parents`);
 
-    const searchUrl = `${DRIVE_API}/files?q=${encodeURIComponent(qParts.join(' and '))}&fields=files(id,name)`;
+    const searchUrl = `${DRIVE_API}/files?q=${encodeURIComponent(
+      qParts.join(' and '),
+    )}&orderBy=createdTime%20asc&fields=files(id,name)`;
     const searchRes = await fetch(searchUrl, {
       headers: { Authorization: `Bearer ${token}` },
     });
-    if (searchRes.ok) {
-      const data = (await searchRes.json()) as { files?: DriveFileEntry[] };
-      if (data.files?.[0]?.id) return data.files[0].id;
+    if (!searchRes.ok) {
+      throw await this.formatDriveError(`search folder "${name}"`, searchRes);
     }
+    const data = (await searchRes.json()) as { files?: DriveFileEntry[] };
+    if (data.files?.[0]?.id) return data.files[0].id;
 
     const createRes = await fetch(`${DRIVE_API}/files`, {
       method: 'POST',
@@ -93,7 +113,7 @@ export class GoogleDriveSyncAdapter implements SyncStorageAdapter {
       }),
     });
     if (!createRes.ok) {
-      throw new Error(`Failed to create Drive folder ${name} (${createRes.status})`);
+      throw await this.formatDriveError(`create folder "${name}"`, createRes);
     }
     const created = (await createRes.json()) as { id: string };
     return created.id;
@@ -154,12 +174,14 @@ export class GoogleDriveSyncAdapter implements SyncStorageAdapter {
 
     const res = await fetch(url, {
       method: existingFileId ? 'PATCH' : 'POST',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
       body,
     });
     if (!res.ok) {
-      const err = await res.text().catch(() => '');
-      throw new Error(`Google Drive upload failed (${res.status}): ${err.slice(0, 160)}`);
+      throw await this.formatDriveError('upload', res);
     }
     const created = (await res.json()) as { id: string };
     return created.id;

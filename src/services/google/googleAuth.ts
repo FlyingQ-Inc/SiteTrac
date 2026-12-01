@@ -13,11 +13,13 @@ interface TokenState {
   accessToken: string;
   expiresAt: number;
   email?: string;
+  scopes?: string[];
 }
 
 interface GoogleTokenResponse {
   access_token?: string;
   expires_in?: number;
+  scope?: string;
   error?: string;
   error_description?: string;
 }
@@ -69,10 +71,34 @@ export function getGoogleAccessToken(): string | null {
   return loadTokenState()?.accessToken ?? null;
 }
 
-export function getGoogleSessionInfo(): { connected: boolean; email?: string; expiresAt?: number } {
+export function getGoogleSessionInfo(): {
+  connected: boolean;
+  email?: string;
+  expiresAt?: number;
+  hasGmailScope: boolean;
+  hasCalendarScope: boolean;
+  hasDriveScope: boolean;
+} {
   const state = loadTokenState();
-  if (!state) return { connected: false };
-  return { connected: true, email: state.email, expiresAt: state.expiresAt };
+  if (!state) {
+    return {
+      connected: false,
+      hasGmailScope: false,
+      hasCalendarScope: false,
+      hasDriveScope: false,
+    };
+  }
+  const scopes = state.scopes ?? [];
+  // If scopes weren't recorded in older session, assume true until refreshed
+  const unknownScopes = scopes.length === 0;
+  return {
+    connected: true,
+    email: state.email,
+    expiresAt: state.expiresAt,
+    hasGmailScope: unknownScopes || scopes.some((s) => s.includes('gmail')),
+    hasCalendarScope: unknownScopes || scopes.some((s) => s.includes('calendar')),
+    hasDriveScope: unknownScopes || scopes.some((s) => s.includes('drive')),
+  };
 }
 
 export function signOutGoogle(): void {
@@ -163,10 +189,12 @@ export async function connectGoogleAccount(
   }
 
   const email = await fetchGmailProfileEmail(tokenResp.access_token);
+  const scopes = tokenResp.scope ? tokenResp.scope.split(/\s+/).filter(Boolean) : [];
   const state: TokenState = {
     accessToken: tokenResp.access_token,
     expiresAt: Date.now() + (tokenResp.expires_in ?? 3500) * 1000,
     email,
+    scopes,
   };
   saveTokenState(state);
   return { accessToken: state.accessToken, email };
