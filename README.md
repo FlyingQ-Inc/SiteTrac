@@ -76,6 +76,14 @@ SiteTrac works offline using deterministic Schema.org + regex parsers. For high-
 
 ---
 
+## Reconciling a Card Statement CSV
+
+Open a project and import a statement CSV in the Card Statement CSV Matcher. Posted charges can match charges or fees; posted refunds can only match recorded refunds. This applies to both exact amounts and suggested amount corrections. An airline or other supplier travel credit is not a card refund and is excluded from statement matching.
+
+For example, if a hotel charge and its refund are both $100, the refund row stays unmatched until there is a separate refund entry. Review unmatched rows before adding them to project costs. This change does not modify existing expenses.
+
+---
+
 ## Running Tests
 
 ```bash
