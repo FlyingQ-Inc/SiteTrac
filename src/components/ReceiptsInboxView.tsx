@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CheckCircle2,
   CheckSquare,
+  FileText,
   Image as ImageIcon,
   Inbox,
   Loader2,
@@ -144,40 +145,45 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
     unclassifiedReceipts.length > 0 &&
     unclassifiedReceipts.every((r) => selectedIds.has(r.id));
 
-  const viewReceiptPhoto = async (docId: string) => {
+  const viewReceiptAttachment = async (docId: string) => {
     const doc = await db.documents.get(docId);
     if (!doc) return;
     const blobRec = await db.documentBlobs.get(doc.sha256);
-    if (blobRec) {
-      setPreviewImg({ filename: doc.filename, blob: blobRec.blob });
+    if (!blobRec) return;
+    const isPdf = doc.mimeType === 'application/pdf' || /\.pdf$/i.test(doc.filename);
+    if (isPdf) {
+      const pdfUrl = URL.createObjectURL(new Blob([blobRec.blob], { type: 'application/pdf' }));
+      window.open(pdfUrl, '_blank', 'noopener');
+      setTimeout(() => URL.revokeObjectURL(pdfUrl), 60_000);
+      return;
     }
+    setPreviewImg({ filename: doc.filename, blob: blobRec.blob });
   };
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-4 sm:p-6">
       <div>
-        <h1 className="text-xl font-bold text-white">Receipts Inbox & Review</h1>
+        <h1 className="text-xl font-bold text-white">Receipts Inbox &amp; Review</h1>
         <p className="mt-1 text-xs text-slate-400">
-          Drop receipts here on the go (text, photo, voice, or Google Keep notes) or catch emailed receipts that arrived outside trip dates, then sort them into Work Sites.
+          Sort unclassified receipts into Projects first to keep your inbox clear, or log a quick receipt below.
         </p>
       </div>
 
-      {/* Quick drop directly into Unclassified Receipts */}
-      <ExpenseCapturePanel
-        siteTripId={UNCLASSIFIED_SITE_ID}
-        siteNames={realSites.map((s) => s.siteName)}
-        sites={realSites}
-        title="Quick-Add Receipts (Text, Photo, Voice, or Google Keep)"
-      />
-
-      {/* Unclassified Receipts Sorting Section */}
+      {/* Unclassified Receipts Sorting Section — ALWAYS FIRST AT THE TOP */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Inbox className="h-4 w-4 text-sky-400" />
+            <Inbox
+              className={`h-4 w-4 ${unclassifiedReceipts.length > 0 ? 'text-amber-400' : 'text-emerald-400'}`}
+            />
             <h2 className="text-sm font-semibold text-white">
               Unclassified Receipts ({unclassifiedReceipts.length})
             </h2>
+            {unclassifiedReceipts.length > 0 && (
+              <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                Needs Project
+              </span>
+            )}
           </div>
 
           {unclassifiedReceipts.length > 0 && realSites.length > 0 && (
@@ -312,12 +318,17 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
                       {exp.receiptDocumentId && (
                         <button
                           type="button"
-                          onClick={() => void viewReceiptPhoto(exp.receiptDocumentId!)}
+                          onClick={() => void viewReceiptAttachment(exp.receiptDocumentId!)}
                           className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-sky-300 hover:bg-slate-700"
-                          title="View receipt image"
+                          title="Open attached receipt photo or PDF"
                         >
-                          <ImageIcon className="h-3.5 w-3.5" />
-                          Pic
+                          {exp.notes?.toLowerCase().includes('pdf') ||
+                          exp.notes?.toLowerCase().includes('folio') ? (
+                            <FileText className="h-3.5 w-3.5 text-rose-400" />
+                          ) : (
+                            <ImageIcon className="h-3.5 w-3.5" />
+                          )}
+                          File
                         </button>
                       )}
                       <span className="font-mono text-sm font-bold text-emerald-400">
@@ -352,7 +363,7 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
                           onClick={() => void moveExpensesToSite([exp.id], chosenSite)}
                           className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
                         >
-                          Move to Site
+                          Move to Project
                           <ArrowRight className="h-3.5 w-3.5" />
                         </button>
                       </div>
@@ -410,6 +421,16 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
           </div>
         </section>
       )}
+
+      {/* Quick drop directly into Unclassified Receipts (below unresolved queue) */}
+      <section className="border-t border-slate-800 pt-5">
+        <ExpenseCapturePanel
+          siteTripId={UNCLASSIFIED_SITE_ID}
+          siteNames={realSites.map((s) => s.siteName)}
+          sites={realSites}
+          title="Quick-Add Receipt to Inbox (Text, Photo / PDF, Voice, Mileage, Per-Diem)"
+        />
+      </section>
 
       {previewImg && (
         <ImagePreviewModal

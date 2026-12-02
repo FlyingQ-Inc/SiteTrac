@@ -8,12 +8,10 @@ import {
   Mic,
   Sparkles,
   Square,
-  StickyNote,
   Type,
-  Upload,
 } from 'lucide-react';
 import { createId, db, getSettings, nowIso, saveDocumentWithBlob } from '../db/database';
-import { parseExpenseHybrid, parseKeepNoteHybrid } from '../services/parsers/hybridParser';
+import { parseExpenseHybrid } from '../services/parsers/hybridParser';
 import {
   EXPENSE_CATEGORY_LABELS,
   PAYMENT_SOURCE_LABELS,
@@ -23,7 +21,6 @@ import {
   type ExpenseCategory,
   type ExpenseEntryType,
   type ExpenseInputMethod,
-  type ParsedExpense,
   type PaymentSource,
   type SiteTrip,
 } from '../types/models';
@@ -50,20 +47,15 @@ interface SpeechRecognitionLike {
 export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
   siteTripId,
   siteNames,
-  sites,
   projectStartDate,
   projectEndDate,
   title = 'Log Project Cost',
 }) => {
-  const [mode, setMode] = useState<'text' | 'image' | 'voice' | 'keep' | 'mileage' | 'per_diem'>('text');
+  const [mode, setMode] = useState<'text' | 'image' | 'voice' | 'mileage' | 'per_diem'>('text');
   const [quickText, setQuickText] = useState('');
-  const [keepText, setKeepText] = useState('');
-  const [keepParsedItems, setKeepParsedItems] = useState<ParsedExpense[]>([]);
-  const [keepTargetSiteId, setKeepTargetSiteId] = useState<string>(siteTripId);
   const [parsing, setParsing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const keepFileRef = useRef<HTMLInputElement | null>(null);
 
   // Mileage & Per-Diem calculator state
   const [milesInput, setMilesInput] = useState('');
@@ -94,7 +86,7 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
   const [category, setCategory] = useState<ExpenseCategory>('meals');
   const [entryType, setEntryType] = useState<ExpenseEntryType>('charge');
   const [paymentSource, setPaymentSource] = useState<PaymentSource>('company_card');
-  const [billable, setBillable] = useState(false);
+  const [billable, setBillable] = useState(true);
   const [markupPercent, setMarkupPercent] = useState('');
   const [mileageMeta, setMileageMeta] = useState<{ miles: number; rate: number } | undefined>(
     undefined,
@@ -290,73 +282,6 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
     }
   };
 
-  const handleKeepParse = async (raw: string, filename?: string) => {
-    if (!raw.trim()) return;
-    setParsing(true);
-    setErrorMsg(null);
-    setStatusMsg(null);
-    setKeepParsedItems([]);
-    try {
-      const settings = await getSettings();
-      const res = await parseKeepNoteHybrid(raw, siteNames, settings, filename);
-      if (res.expenses.length === 0) {
-        setErrorMsg('No receipts with dollar amounts found in that Keep note.');
-      } else if (res.expenses.length === 1) {
-        applyParsed(
-          res.expenses[0],
-          'keep_note',
-          res.engine === 'gemini' ? 'Gemini Keep Parser' : 'Offline Keep Parser',
-          res.warning,
-        );
-      } else {
-        setKeepParsedItems(res.expenses);
-        setStatusMsg(
-          `Found ${res.expenses.length} receipt items in Google Keep note (${
-            res.engine === 'gemini' ? 'Gemini AI' : 'Offline'
-          }) — tap Save All below.`,
-        );
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to parse Google Keep note');
-    } finally {
-      setParsing(false);
-    }
-  };
-
-  const saveAllKeepItems = async () => {
-    const ts = nowIso();
-    const destSiteId = sites && sites.some((s) => s.id === keepTargetSiteId) ? keepTargetSiteId : siteTripId;
-    const isUnclassified = destSiteId === UNCLASSIFIED_SITE_ID;
-    const records: Expense[] = keepParsedItems.map((item) => ({
-      id: createId('exp'),
-      siteTripId: destSiteId,
-      entryType: item.entryType ?? 'charge',
-      category: item.category,
-      vendor: item.vendor,
-      date: item.date || new Date().toISOString().slice(0, 10),
-      amount: roundMoney(item.amount),
-      tax: item.tax !== undefined ? roundMoney(item.tax) : undefined,
-      currency: item.currency || 'USD',
-      inputMethod: 'keep_note',
-      reviewStatus: isUnclassified ? 'needs_review' : 'confirmed',
-      ...(isUnclassified
-        ? { reviewReason: 'Imported from Google Keep — sort into a Work Site.' }
-        : {}),
-      notes: item.notes,
-      createdAt: ts,
-      updatedAt: ts,
-    }));
-    await db.expenses.bulkPut(records);
-    setKeepParsedItems([]);
-    setKeepText('');
-    const destName = sites?.find((s) => s.id === destSiteId)?.siteName;
-    setStatusMsg(
-      destName
-        ? `Saved ${records.length} Keep receipt(s) directly to ${destName}.`
-        : `Saved ${records.length} receipt(s) from Google Keep.`,
-    );
-  };
-
   const saveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     const amt = Number.parseFloat(amount);
@@ -404,7 +329,6 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
     setTax('');
     setNotes('');
     setQuickText('');
-    setKeepText('');
     setLiveTranscript('');
     setMilesInput('');
     setMileageRoute('');
@@ -475,7 +399,6 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
               ['voice', 'Voice', Mic],
               ['mileage', 'Mileage', Car],
               ['per_diem', 'Per-Diem', CalendarDays],
-              ['keep', 'Keep Note', StickyNote],
             ] as const
           ).map(([id, label, Icon]) => (
             <button
@@ -585,110 +508,6 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
             <p className="mt-2 rounded-lg bg-slate-900 px-3 py-1.5 text-xs italic text-sky-300">
               “{liveTranscript}”
             </p>
-          )}
-        </div>
-      )}
-
-      {mode === 'keep' && (
-        <div className="mb-4 space-y-3 rounded-xl border border-amber-500/25 bg-amber-500/5 p-3.5">
-          <input
-            ref={keepFileRef}
-            type="file"
-            accept=".json,.html,.htm,.txt,.md"
-            className="hidden"
-            onChange={async (e) => {
-              const f = e.target.files?.[0];
-              if (f) {
-                const raw = await f.text();
-                setKeepText(raw.slice(0, 6000));
-                await handleKeepParse(raw, f.name);
-              }
-              e.target.value = '';
-            }}
-          />
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-amber-200/90">
-              Paste a Google Keep note/checklist or upload a Keep export (`.json`, `.html`, `.txt`):
-            </span>
-            <button
-              type="button"
-              disabled={parsing}
-              onClick={() => keepFileRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-slate-900 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-slate-800"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              Upload Keep File
-            </button>
-          </div>
-          <textarea
-            rows={4}
-            value={keepText}
-            onChange={(e) => setKeepText(e.target.value)}
-            placeholder={'Paste Keep note here, e.g.:\n- Shell gas $46.20\n- Roadhouse dinner $38.75\n- Airport parking $24'}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
-          />
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              disabled={parsing || !keepText.trim()}
-              onClick={() => void handleKeepParse(keepText)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-40"
-            >
-              {parsing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-              Parse Keep Note
-            </button>
-          </div>
-
-          {keepParsedItems.length > 0 && (
-            <div className="space-y-2 border-t border-amber-500/20 pt-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-amber-200">
-                  Extracted {keepParsedItems.length} Receipts:
-                </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  {sites && sites.length > 0 && (
-                    <select
-                      value={keepTargetSiteId}
-                      onChange={(e) => setKeepTargetSiteId(e.target.value)}
-                      className="rounded-lg border border-amber-500/40 bg-slate-950 px-2 py-1 text-xs text-white focus:border-amber-400 focus:outline-none"
-                    >
-                      <option value={UNCLASSIFIED_SITE_ID}>Unclassified Inbox</option>
-                      {sites.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          Direct to: {s.siteName}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void saveAllKeepItems()}
-                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500"
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    Save All ({keepParsedItems.length})
-                  </button>
-                </div>
-              </div>
-              <ul className="space-y-1 text-xs">
-                {keepParsedItems.map((it, idx) => (
-                  <li
-                    key={idx}
-                    className="flex items-center justify-between rounded-lg bg-slate-900/90 px-2.5 py-1.5 text-slate-200"
-                  >
-                    <span>
-                      {it.vendor}{' '}
-                      <span className="text-slate-500">
-                        ({EXPENSE_CATEGORY_LABELS[it.category]} • {it.date || 'today'})
-                      </span>
-                    </span>
-                    <span className="font-mono font-semibold text-emerald-400">
-                      ${it.amount.toFixed(2)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
           )}
         </div>
       )}

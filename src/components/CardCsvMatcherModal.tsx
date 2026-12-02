@@ -76,6 +76,7 @@ export const CardCsvMatcherModal: React.FC<CardCsvMatcherModalProps> = ({
       amount: item.row.amount,
       currency: 'USD',
       paymentSource,
+      billable: true,
       inputMethod: 'csv_import',
       reviewStatus: 'needs_review',
       reviewReason: 'Imported from card statement CSV — attach missing receipt when available.',

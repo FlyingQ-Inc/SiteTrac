@@ -1007,6 +1007,7 @@ async function createFlaggedExpense(
   ts: string,
 ): Promise<Expense> {
   const exp: Expense = {
+    billable: true,
     ...data,
     id: createId('exp'),
     createdAt: ts,
