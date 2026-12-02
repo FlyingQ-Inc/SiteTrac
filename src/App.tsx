@@ -17,18 +17,21 @@ import {
   Trash2,
   WifiOff,
 } from 'lucide-react';
-import { createId, db, getSettings, nowIso } from './db/database';
+import { createId, db, nowIso } from './db/database';
 import { EmailImportView } from './components/EmailImportView';
 import { ReceiptsInboxView } from './components/ReceiptsInboxView';
 import { SettingsView } from './components/SettingsView';
 import { SiteDetailView } from './components/SiteDetailView';
 import { SiteModal } from './components/SiteModal';
-import { GmailProvider, runEmailSyncAndReconcile } from './services/email/emailProvider';
-import { syncBookingToGoogleCalendar } from './services/google/calendarSync';
-import { getGoogleSessionInfo } from './services/google/googleAuth';
+import { getGoogleSessionInfo, subscribeGoogleAuth } from './services/google/googleAuth';
 import { isDemoSite, loadSampleWorkTravelData, removeDemoSites } from './services/seedDemoData';
-import { GoogleDriveSyncAdapter } from './services/sync/googleDriveSync';
-import { runBidirectionalSync } from './services/sync/syncEngine';
+import {
+  getAutoSyncState,
+  runAutomatedSync,
+  startAutoSyncManager,
+  subscribeAutoSync,
+  type AutoSyncState,
+} from './services/sync/autoSync';
 import {
   computeSiteFinancials,
   isCurrentSiteTrip,
@@ -47,8 +50,8 @@ export const App: React.FC = () => {
   const [isOnline, setIsOnline] = useState(
     typeof navigator === 'undefined' ? true : navigator.onLine,
   );
-  const [quickSyncing, setQuickSyncing] = useState(false);
-  const [quickSyncMsg, setQuickSyncMsg] = useState<string | null>(null);
+  const [syncState, setSyncState] = useState<AutoSyncState>(getAutoSyncState());
+  const [googleConnected, setGoogleConnected] = useState(getGoogleSessionInfo().connected);
   const [showPastSection, setShowPastSection] = useState(true);
 
   useEffect(() => {
@@ -62,27 +65,18 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Auto-check Gmail on app launch if enabled and signed in
+  // Automated Google silent reconnect, Drive bidirectional sync (launch + on edit + periodic),
+  // and Gmail folio/booking sync
   useEffect(() => {
-    if (!navigator.onLine || !getGoogleSessionInfo().connected) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const settings = await getSettings();
-        if (!settings.autoSyncGmailOnOpen || cancelled) return;
-        const summary = await runEmailSyncAndReconcile(new GmailProvider());
-        if (settings.autoSyncCalendar && summary.touchedBookings.length > 0) {
-          for (const b of summary.touchedBookings) {
-            const site = await db.siteTrips.get(b.siteTripId);
-            if (site) await syncBookingToGoogleCalendar(b, site).catch(() => {});
-          }
-        }
-      } catch {
-        // Silent background check; user can inspect errors in Sync tab
-      }
-    })();
+    const unsubSync = subscribeAutoSync(setSyncState);
+    const unsubAuth = subscribeGoogleAuth(() => {
+      setGoogleConnected(getGoogleSessionInfo().connected);
+    });
+    const stopManager = startAutoSyncManager();
     return () => {
-      cancelled = true;
+      unsubSync();
+      unsubAuth();
+      stopManager();
     };
   }, []);
 
@@ -104,6 +98,12 @@ export const App: React.FC = () => {
     useLiveQuery(async () => {
       const arr = await db.bookings.toArray();
       return arr.filter((b) => !b.deletedAt);
+    }) ?? [];
+
+  const allDocuments =
+    useLiveQuery(async () => {
+      const arr = await db.documents.toArray();
+      return arr.filter((d) => !d.deletedAt);
     }) ?? [];
 
   const pendingReviews = useMemo(
@@ -130,6 +130,7 @@ export const App: React.FC = () => {
     return visibleSites.filter(
       (s) =>
         s.siteName.toLowerCase().includes(q) ||
+        (s.clientName && s.clientName.toLowerCase().includes(q)) ||
         (s.jobCode && s.jobCode.toLowerCase().includes(q)) ||
         (s.location && s.location.toLowerCase().includes(q)),
     );
@@ -151,19 +152,20 @@ export const App: React.FC = () => {
 
   const selectedSite: SiteTrip | undefined = selectedSiteId ? siteMap.get(selectedSiteId) : undefined;
   const allSiteNames = useMemo(() => sites.map((s) => s.siteName), [sites]);
-  const googleConnected = getGoogleSessionInfo().connected;
+  const isAutoSyncBusy = syncState.phase === 'connecting' || syncState.phase === 'syncing';
 
-  const handleQuickDriveSync = async () => {
-    setQuickSyncing(true);
-    setQuickSyncMsg(null);
-    try {
-      const res = await runBidirectionalSync(new GoogleDriveSyncAdapter());
-      setQuickSyncMsg(`Synced ↓${res.pulledRecords} ↑${res.pushedRecords}`);
-      setTimeout(() => setQuickSyncMsg(null), 4000);
-    } catch {
+  const handleQuickSyncClick = async () => {
+    if (googleConnected) {
+      await runAutomatedSync({ includeGmail: true, forceDrive: true, reason: 'manual_click' });
+    } else if (syncState.hasGoogleClientId) {
+      await runAutomatedSync({
+        interactive: true,
+        includeGmail: true,
+        forceDrive: true,
+        reason: 'manual_reconnect',
+      });
+    } else {
       setNav('settings');
-    } finally {
-      setQuickSyncing(false);
     }
   };
 
@@ -176,7 +178,7 @@ export const App: React.FC = () => {
             <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="SiteTrac" className="h-8 w-8 rounded-lg" />
             <div>
               <div className="text-base font-bold tracking-tight text-white">SiteTrac</div>
-              <div className="text-[11px] text-slate-400">Work Travel & Expenses</div>
+              <div className="text-[11px] text-slate-400">Projects, Costs &amp; Travel</div>
             </div>
           </div>
           {!isOnline && (
@@ -194,10 +196,10 @@ export const App: React.FC = () => {
         <nav className="space-y-1 p-3">
           {(
             [
-              ['sites', 'Work Sites', Briefcase, 0],
+              ['sites', 'Projects', Briefcase, 0],
               ['review', 'Receipts Inbox', Inbox, pendingReviews.length],
-              ['sync', 'Gmail Sync & Import', Mail, 0],
-              ['settings', 'Settings & Drive Sync', Settings, 0],
+              ['sync', 'Email & Folio Sync', Mail, 0],
+              ['settings', 'Settings & Auto-Sync', Settings, 0],
             ] as const
           ).map(([id, label, Icon, badge]) => (
             <button
@@ -222,18 +224,18 @@ export const App: React.FC = () => {
           ))}
         </nav>
 
-        {/* Sites quick list in sidebar */}
+        {/* Projects quick list in sidebar */}
         <div className="flex min-h-0 flex-1 flex-col border-t border-slate-800/80 p-3">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Sites ({visibleSites.length})
+              Projects ({visibleSites.length})
             </span>
             <button
               onClick={() => setShowNewSite(true)}
               className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-sky-500"
             >
               <Plus className="h-3 w-3" />
-              New Site
+              New Project
             </button>
           </div>
 
@@ -242,7 +244,7 @@ export const App: React.FC = () => {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter by site or job…"
+              placeholder="Filter by project, client, code…"
               className="w-full rounded-lg border border-slate-800 bg-slate-950 py-1.5 pr-2.5 pl-8 text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
             />
           </div>
@@ -251,7 +253,7 @@ export const App: React.FC = () => {
             {currentAndUpcoming.length > 0 && (
               <div className="space-y-1">
                 <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-sky-400/80">
-                  Current & Upcoming ({currentAndUpcoming.length})
+                  Active &amp; Planned ({currentAndUpcoming.length})
                 </div>
                 {currentAndUpcoming.map((s) => {
                   const sExps = allExpenses.filter((e) => e.siteTripId === s.id);
@@ -277,7 +279,7 @@ export const App: React.FC = () => {
                         )}
                       </div>
                       <div className="mt-0.5 flex items-center justify-between text-[11px] text-slate-400">
-                        <span>{s.startDate}</span>
+                        <span className="truncate">{s.clientName || s.jobCode || s.startDate}</span>
                         <span className="font-mono text-slate-300">${fin.netJobTotal.toFixed(0)}</span>
                       </div>
                     </button>
@@ -289,7 +291,7 @@ export const App: React.FC = () => {
             {past.length > 0 && (
               <div className="space-y-1">
                 <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                  Past ({past.length})
+                  Completed ({past.length})
                 </div>
                 {past.map((s) => {
                   const sExps = allExpenses.filter((e) => e.siteTripId === s.id);
@@ -315,7 +317,7 @@ export const App: React.FC = () => {
                         )}
                       </div>
                       <div className="mt-0.5 flex items-center justify-between text-[11px] text-slate-500">
-                        <span>{s.startDate}</span>
+                        <span className="truncate">{s.clientName || s.jobCode || s.startDate}</span>
                         <span className="font-mono text-slate-400">${fin.netJobTotal.toFixed(0)}</span>
                       </div>
                     </button>
@@ -326,24 +328,40 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        {/* Footer Drive Sync bar */}
+        {/* Footer Auto-Sync bar */}
         <div className="border-t border-slate-800 p-3">
           <button
-            disabled={quickSyncing}
-            onClick={() =>
-              googleConnected ? void handleQuickDriveSync() : setNav('settings')
-            }
-            className="flex w-full items-center justify-between rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-300 hover:border-slate-700 hover:text-white"
+            disabled={isAutoSyncBusy}
+            onClick={() => void handleQuickSyncClick()}
+            className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs transition ${
+              syncState.phase === 'needs_reconnect'
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700 hover:text-white'
+            }`}
+            title="Auto-syncs on open and after edits. Click to sync or reconnect now."
           >
-            <span className="flex items-center gap-2">
-              {quickSyncing ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+            <span className="flex min-w-0 items-center gap-2">
+              {isAutoSyncBusy ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
               ) : (
                 <Cloud
-                  className={`h-3.5 w-3.5 ${googleConnected ? 'text-emerald-400' : 'text-slate-500'}`}
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    googleConnected
+                      ? 'text-emerald-400'
+                      : syncState.phase === 'needs_reconnect'
+                        ? 'text-amber-400'
+                        : 'text-slate-500'
+                  }`}
                 />
               )}
-              {quickSyncMsg || (googleConnected ? 'Sync Google Drive' : 'Connect Google Drive')}
+              <span className="truncate">
+                {syncState.detail ||
+                  (googleConnected
+                    ? 'Auto-Sync Active'
+                    : syncState.hasGoogleClientId
+                      ? 'Reconnect Google'
+                      : 'Connect Google Drive')}
+              </span>
             </span>
           </button>
         </div>
@@ -362,19 +380,30 @@ export const App: React.FC = () => {
               </span>
             )}
           </div>
-          {nav === 'sites' && !selectedSite && (
-            <button
-              onClick={() => setShowNewSite(true)}
-              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1.5 text-xs font-medium text-white"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              New Site
-            </button>
-          )}
+          <div className="flex items-center gap-1.5">
+            {syncState.phase === 'needs_reconnect' && (
+              <button
+                onClick={() => void handleQuickSyncClick()}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[11px] font-medium text-amber-200"
+              >
+                <Cloud className="h-3 w-3" />
+                Reconnect
+              </button>
+            )}
+            {nav === 'sites' && !selectedSite && (
+              <button
+                onClick={() => setShowNewSite(true)}
+                className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1.5 text-xs font-medium text-white"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                New Project
+              </button>
+            )}
+          </div>
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {/* SITES VIEW */}
+          {/* PROJECTS VIEW */}
           {nav === 'sites' && selectedSite && (
             <SiteDetailView
               siteTrip={selectedSite}
@@ -388,9 +417,9 @@ export const App: React.FC = () => {
             <div className="mx-auto max-w-4xl space-y-5 p-4 sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h1 className="text-2xl font-bold text-white">Work Sites & Trips</h1>
+                  <h1 className="text-2xl font-bold text-white">Projects</h1>
                   <p className="mt-0.5 text-xs text-slate-400">
-                    Track flights, hotels, rental cars, site notes, manuscripts, and job expenses offline.
+                    Track project costs, PDF folios &amp; receipts, manuscripts, site notes, and trip itineraries — local-first with automatic Google Drive sync.
                   </p>
                 </div>
                 <button
@@ -398,21 +427,37 @@ export const App: React.FC = () => {
                   className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500"
                 >
                   <Plus className="h-4 w-4" />
-                  New Work Site
+                  New Project
                 </button>
               </div>
+
+              {syncState.phase === 'needs_reconnect' && isOnline && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+                  <span>
+                    Google session expired — reconnect in 1 click to resume automatic Drive &amp; Gmail folio sync.
+                  </span>
+                  <button
+                    disabled={isAutoSyncBusy}
+                    onClick={() => void handleQuickSyncClick()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1 font-semibold text-slate-950 hover:bg-amber-400"
+                  >
+                    <Cloud className="h-3.5 w-3.5" />
+                    Reconnect Google
+                  </button>
+                </div>
+              )}
 
               {demoSiteCount > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
                   <span>
-                    Showing <strong>{demoSiteCount} demo site(s)</strong>. Remove them anytime without affecting your real trips.
+                    Showing <strong>{demoSiteCount} demo project(s)</strong>. Remove them anytime without affecting your real projects.
                   </span>
                   <button
                     onClick={() => void handleRemoveDemoSites()}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1 font-semibold text-slate-950 hover:bg-amber-400"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    Remove Demo Sites
+                    Remove Demo Projects
                   </button>
                 </div>
               )}
@@ -424,36 +469,36 @@ export const App: React.FC = () => {
                     Welcome to SiteTrac
                   </h2>
                   <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
-                    Create your first work site, connect Gmail to auto-import & re-check travel confirmations, or load sample sites to explore cancellation reconciliation and Excel export.
+                    Create your first project to track costs, PDF folios, manuscripts, notes, and travel itineraries — or load sample projects to explore.
                   </p>
                   <div className="mt-5 flex flex-wrap justify-center gap-2.5">
                     <button
                       onClick={() => setShowNewSite(true)}
                       className="rounded-xl bg-sky-600 px-4 py-2 text-xs font-medium text-white hover:bg-sky-500"
                     >
-                      Create First Site
+                      Create First Project
                     </button>
                     <button
                       onClick={() => void loadSampleWorkTravelData()}
                       className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
                     >
-                      Load Sample Work Sites
+                      Load Sample Projects
                     </button>
                   </div>
                 </div>
               ) : (
                 <div className="space-y-6">
-                  {/* CURRENT & UPCOMING SECTION */}
+                  {/* ACTIVE & PLANNED PROJECTS */}
                   <section className="space-y-3">
                     <div className="flex items-center justify-between">
                       <h2 className="text-xs font-semibold uppercase tracking-wider text-sky-400">
-                        Current & Upcoming ({currentAndUpcoming.length})
+                        Active &amp; Planned Projects ({currentAndUpcoming.length})
                       </h2>
                     </div>
 
                     {currentAndUpcoming.length === 0 ? (
                       <div className="rounded-2xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
-                        No current or upcoming work trips. Create a new site or sync Gmail to import upcoming bookings.
+                        No active or planned projects yet. Create a new project or sync Gmail to import incoming receipts &amp; travel.
                       </div>
                     ) : (
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -461,14 +506,15 @@ export const App: React.FC = () => {
                           const sBookings = allBookings.filter(
                             (b) => b.siteTripId === s.id && b.status !== 'cancelled',
                           );
-                          const cancelledCount = allBookings.filter(
-                            (b) => b.siteTripId === s.id && b.status === 'cancelled',
-                          ).length;
-                          const fin = computeSiteFinancials(
-                            allExpenses.filter((e) => e.siteTripId === s.id),
-                          );
+                          const sDocsCount = allDocuments.filter((d) => d.siteTripId === s.id).length;
+                          const sExps = allExpenses.filter((e) => e.siteTripId === s.id);
+                          const fin = computeSiteFinancials(sExps);
                           const isCurrent = isCurrentSiteTrip(s);
                           const isDemo = isDemoSite(s);
+                          const budgetPct =
+                            s.budget && s.budget > 0
+                              ? Math.min(100, Math.round((fin.netJobTotal / s.budget) * 100))
+                              : null;
 
                           return (
                             <button
@@ -482,7 +528,7 @@ export const App: React.FC = () => {
                                     <h3 className="text-base font-semibold text-white">{s.siteName}</h3>
                                     {isCurrent && (
                                       <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-300">
-                                        Current
+                                        Active
                                       </span>
                                     )}
                                     {isDemo && (
@@ -492,6 +538,7 @@ export const App: React.FC = () => {
                                     )}
                                   </div>
                                   <p className="mt-0.5 text-xs text-slate-400">
+                                    {s.clientName ? `${s.clientName} • ` : ''}
                                     {s.startDate} → {s.endDate}
                                     {s.location ? ` • ${s.location}` : ''}
                                   </p>
@@ -505,18 +552,34 @@ export const App: React.FC = () => {
 
                               <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-xs">
                                 <span className="text-slate-400">
-                                  {sBookings.length} active booking(s)
-                                  {cancelledCount > 0 ? ` • ${cancelledCount} cancelled` : ''}
+                                  {sExps.length} cost(s) • {sDocsCount} doc(s)
+                                  {sBookings.length > 0 ? ` • ${sBookings.length} travel` : ''}
                                 </span>
                                 <span className="font-mono font-semibold text-emerald-400">
                                   ${fin.netJobTotal.toFixed(2)}
+                                  {s.budget && s.budget > 0 ? (
+                                    <span className="text-slate-500"> / ${s.budget.toFixed(0)}</span>
+                                  ) : null}
                                 </span>
                               </div>
+
+                              {budgetPct !== null && (
+                                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                                  <div
+                                    className={`h-full rounded-full ${
+                                      fin.netJobTotal > (s.budget ?? 0)
+                                        ? 'bg-rose-500'
+                                        : 'bg-emerald-500'
+                                    }`}
+                                    style={{ width: `${budgetPct}%` }}
+                                  />
+                                </div>
+                              )}
 
                               {fin.pendingReviewCount > 0 && (
                                 <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-300">
                                   <AlertTriangle className="h-3.5 w-3.5" />
-                                  {fin.pendingReviewCount} plan change expense review(s)
+                                  {fin.pendingReviewCount} cost item(s) need review
                                 </div>
                               )}
                             </button>
@@ -526,7 +589,7 @@ export const App: React.FC = () => {
                     )}
                   </section>
 
-                  {/* PAST SECTION */}
+                  {/* COMPLETED PROJECTS */}
                   {past.length > 0 && (
                     <section className="space-y-3 border-t border-slate-800/80 pt-4">
                       <button
@@ -535,7 +598,7 @@ export const App: React.FC = () => {
                       >
                         <span className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
                           <History className="h-3.5 w-3.5 text-slate-500" />
-                          Past Trips ({past.length})
+                          Completed Projects ({past.length})
                         </span>
                         {showPastSection ? (
                           <ChevronDown className="h-4 w-4 text-slate-400" />
@@ -550,12 +613,9 @@ export const App: React.FC = () => {
                             const sBookings = allBookings.filter(
                               (b) => b.siteTripId === s.id && b.status !== 'cancelled',
                             );
-                            const cancelledCount = allBookings.filter(
-                              (b) => b.siteTripId === s.id && b.status === 'cancelled',
-                            ).length;
-                            const fin = computeSiteFinancials(
-                              allExpenses.filter((e) => e.siteTripId === s.id),
-                            );
+                            const sDocsCount = allDocuments.filter((d) => d.siteTripId === s.id).length;
+                            const sExps = allExpenses.filter((e) => e.siteTripId === s.id);
+                            const fin = computeSiteFinancials(sExps);
                             const isDemo = isDemoSite(s);
 
                             return (
@@ -575,6 +635,7 @@ export const App: React.FC = () => {
                                       )}
                                     </div>
                                     <p className="mt-0.5 text-xs text-slate-400">
+                                      {s.clientName ? `${s.clientName} • ` : ''}
                                       {s.startDate} → {s.endDate}
                                       {s.location ? ` • ${s.location}` : ''}
                                     </p>
@@ -588,8 +649,8 @@ export const App: React.FC = () => {
 
                                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-3 text-xs">
                                   <span className="text-slate-500">
-                                    {sBookings.length} booking(s)
-                                    {cancelledCount > 0 ? ` • ${cancelledCount} cancelled` : ''}
+                                    {sExps.length} cost(s) • {sDocsCount} doc(s)
+                                    {sBookings.length > 0 ? ` • ${sBookings.length} travel` : ''}
                                   </span>
                                   <span className="font-mono font-semibold text-slate-300">
                                     ${fin.netJobTotal.toFixed(2)}
@@ -599,7 +660,7 @@ export const App: React.FC = () => {
                                 {fin.pendingReviewCount > 0 && (
                                   <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-300">
                                     <AlertTriangle className="h-3.5 w-3.5" />
-                                    {fin.pendingReviewCount} pending expense review(s)
+                                    {fin.pendingReviewCount} pending cost review(s)
                                   </div>
                                 )}
                               </button>
@@ -646,7 +707,7 @@ export const App: React.FC = () => {
         <nav className="no-print grid grid-cols-4 border-t border-slate-800 bg-slate-900/95 pb-safe lg:hidden">
           {(
             [
-              ['sites', 'Sites', Briefcase, 0],
+              ['sites', 'Projects', Briefcase, 0],
               ['review', 'Receipts', Inbox, pendingReviews.length],
               ['sync', 'Sync', Mail, 0],
               ['settings', 'Settings', Settings, 0],

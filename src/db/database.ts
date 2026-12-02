@@ -17,6 +17,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   geminiModel: 'gemini-3.8-flash',
   defaultCurrency: 'USD',
   autoSyncGmailOnOpen: true,
+  autoSyncDrive: true,
   autoSyncCalendar: true,
   calendarName: 'SiteTrac Travel',
 };

@@ -5,6 +5,14 @@ import type {
   ParsedExpense,
 } from '../../types/models';
 
+export interface RawEmailAttachment {
+  filename: string;
+  mimeType: string;
+  attachmentId?: string;
+  size?: number;
+  blob?: Blob;
+}
+
 export interface RawEmailInput {
   id: string;
   subject: string;
@@ -12,6 +20,7 @@ export interface RawEmailInput {
   receivedAt: string;
   textBody: string;
   htmlBody?: string;
+  attachments?: RawEmailAttachment[];
 }
 
 const CANCELLATION_RE =
@@ -20,7 +29,10 @@ const CANCELLATION_RE =
 const MODIFICATION_RE =
   /\b(schedule\s+change|flight\s+change|itinerary\s+(?:change|update)|modified|rescheduled|rebooked|updated\s+(?:itinerary|reservation|flight|confirmation)|new\s+departure|time\s+change)\b/i;
 
-const RECEIPT_RE = /\b(e-?ticket\s+receipt|folio|final\s+receipt|invoice|billing\s+statement)\b/i;
+const RECEIPT_RE =
+  /\b(e-?ticket\s+receipt|folio|final\s+receipt|stay\s+receipt|rental\s+receipt|invoice|billing\s+statement|thank\s+you\s+for\s+(?:staying|renting)|thanks\s+for\s+(?:staying|renting)|checkout\s+(?:summary|receipt|folio)|attached\s+(?:is\s+your\s+)?(?:folio|receipt|invoice))\b/i;
+
+const ATTACHMENT_RECEIPT_NAME_RE = /\b(folio|receipt|invoice|bill|statement|eticket|e-ticket|rental)\b/i;
 
 const DIGITAL_EXPENSE_RECEIPT_SENDERS: Array<{
   pattern: RegExp;
@@ -444,16 +456,24 @@ export function parseEmailDeterministic(email: RawEmailInput): DeterministicPars
   }
 
   const { bookingType, vendor } = inferVendorAndType(combined);
+  const attachmentNames = (email.attachments ?? []).map((a) => a.filename).join(' ');
+  const hasPdfAttachment = (email.attachments ?? []).some(
+    (a) => a.mimeType === 'application/pdf' || a.filename.toLowerCase().endsWith('.pdf'),
+  );
   const isCancelled = CANCELLATION_RE.test(combined);
   const isModified = !isCancelled && MODIFICATION_RE.test(combined);
-  const isReceipt = !isCancelled && !isModified && RECEIPT_RE.test(combined);
+  const isReceipt =
+    !isCancelled &&
+    !isModified &&
+    (RECEIPT_RE.test(combined) ||
+      (hasPdfAttachment && ATTACHMENT_RECEIPT_NAME_RE.test(attachmentNames)));
 
   const looksLikeTravel = Boolean(
-    bookingType || confirmationCode || isCancelled || isModified,
+    bookingType || confirmationCode || isCancelled || isModified || isReceipt,
   );
 
   if (!looksLikeTravel) {
-    if (GENERIC_RECEIPT_SUBJECT_RE.test(email.subject)) {
+    if (GENERIC_RECEIPT_SUBJECT_RE.test(email.subject) || hasPdfAttachment) {
       return buildDigitalReceiptResult(undefined);
     }
 
@@ -481,19 +501,42 @@ export function parseEmailDeterministic(email: RawEmailInput): DeterministicPars
   const flightNumMatch = bookingType === 'flight' ? combined.match(FLIGHT_NUMBER_RE) : null;
   const routeMatch = bookingType === 'flight' ? combined.match(ROUTE_RE) : null;
 
+  const inferredVendor = vendor || email.from.replace(/<.*>/, '').replace(/"/g, '').trim() || 'Travel Vendor';
+  const inferredCategory: ExpenseCategory =
+    bookingType === 'flight'
+      ? 'airfare'
+      : bookingType === 'hotel'
+        ? 'lodging'
+        : bookingType === 'car'
+          ? 'rental_car'
+          : 'other';
+
   const event: ParsedBookingEvent = {
     isTravelBooking: true,
+    isExpenseReceipt: isReceipt || undefined,
     eventType,
     bookingType,
     confirmationCode,
-    vendor: vendor || email.from.replace(/<.*>/, '').trim() || 'Travel Vendor',
+    vendor: inferredVendor,
     startAt,
     totalCost: amounts.totalCost,
     refundAmount: amounts.refundAmount,
     travelCreditAmount: amounts.travelCreditAmount,
     feeAmount: amounts.feeAmount,
     currency: 'USD',
-    summary: email.subject || `${vendor || bookingType || 'Booking'} (${eventType})`,
+    summary: email.subject || `${inferredVendor} (${eventType})`,
+    ...(isReceipt
+      ? {
+          expense: {
+            vendor: inferredVendor,
+            date: startAt.slice(0, 10),
+            amount: amounts.totalCost ?? 0,
+            currency: 'USD',
+            category: inferredCategory,
+            notes: email.subject,
+          },
+        }
+      : {}),
     ...(bookingType === 'flight'
       ? {
           flight: {
@@ -523,7 +566,11 @@ export function parseEmailDeterministic(email: RawEmailInput): DeterministicPars
   const hasStrongFields = Boolean(confirmationCode && bookingType && vendor);
   return {
     event,
-    confidence: hasStrongFields && eventType === 'new' ? 'medium' : 'low',
+    confidence: hasPdfAttachment
+      ? 'low'
+      : hasStrongFields && eventType === 'new'
+        ? 'medium'
+        : 'low',
     usedSchemaOrg: false,
   };
 }

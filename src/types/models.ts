@@ -59,8 +59,10 @@ export interface BookingRevision {
 export interface SiteTrip {
   id: string;
   siteName: string;
+  clientName?: string;
   jobCode?: string;
   location?: string;
+  budget?: number;
   startDate: string; // YYYY-MM-DD
   endDate: string; // YYYY-MM-DD
   status: TripStatus;
@@ -224,6 +226,7 @@ export interface AppSettings {
   geminiModel: string;
   defaultCurrency: string;
   autoSyncGmailOnOpen: boolean;
+  autoSyncDrive: boolean;
   autoSyncCalendar: boolean;
   calendarId?: string;
   calendarName: string;

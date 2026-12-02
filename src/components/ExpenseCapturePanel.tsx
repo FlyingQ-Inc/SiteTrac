@@ -124,12 +124,13 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      // Save receipt image immediately offline in the site's Documents vault
+      const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+      // Save receipt photo or PDF folio immediately offline in the project's Documents vault
       const doc = await saveDocumentWithBlob({
         siteTripId,
-        kind: 'receipt_image',
+        kind: isPdf ? 'confirmation_pdf' : 'receipt_image',
         file,
-        filename: file.name || `receipt-${Date.now()}.jpg`,
+        filename: file.name || (isPdf ? `folio-${Date.now()}.pdf` : `receipt-${Date.now()}.jpg`),
       });
       setReceiptDocumentId(doc.id);
       setReceiptPreviewName(doc.filename);
@@ -139,11 +140,15 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
       applyParsed(
         res.expense,
         'image',
-        res.engine === 'gemini' ? 'Gemini Vision OCR' : 'Offline Receipt Save',
+        res.engine === 'gemini'
+          ? isPdf
+            ? 'Gemini PDF Folio Reader'
+            : 'Gemini Vision OCR'
+          : 'Offline Receipt Save',
         res.warning,
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Receipt OCR failed');
+      setErrorMsg(err instanceof Error ? err.message : 'Receipt parsing failed');
     } finally {
       setParsing(false);
     }
@@ -363,7 +368,7 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
           {(
             [
               ['text', 'Text', Type],
-              ['image', 'Photo', Camera],
+              ['image', 'Photo / PDF', Camera],
               ['voice', 'Voice', Mic],
               ['keep', 'Keep Note', StickyNote],
             ] as const
@@ -420,8 +425,7 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/*"
-            capture="environment"
+            accept="image/*,application/pdf,.pdf"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -436,10 +440,10 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
             className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
           >
             {parsing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
-            {parsing ? 'Reading Receipt…' : 'Snap / Upload Receipt Photo'}
+            {parsing ? 'Reading Receipt / PDF…' : 'Upload Receipt Photo or PDF Folio'}
           </button>
           <p className="mt-2 text-xs text-slate-400">
-            Receipt is saved offline to Documents and auto-parsed via Gemini Vision when configured.
+            Receipt photo or PDF folio is saved offline to Documents and auto-parsed via Gemini when configured.
           </p>
           {receiptPreviewName && (
             <p className="mt-1 text-xs text-emerald-400">Attached: {receiptPreviewName}</p>

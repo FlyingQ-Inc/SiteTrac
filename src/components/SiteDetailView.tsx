@@ -15,8 +15,10 @@ import {
   History,
   Hotel,
   Image as ImageIcon,
+  Loader2,
   Plane,
   Plus,
+  Receipt,
   RefreshCw,
   Share2,
   Trash2,
@@ -31,14 +33,19 @@ import {
   saveDocumentWithBlob,
   softDeleteSiteTrip,
 } from '../db/database';
+import { GmailProvider } from '../services/email/emailProvider';
 import { exportJobExpensesToXlsxBlob, triggerBlobDownload } from '../services/excel/expenseExport';
 import {
   buildSiteTripIcs,
   syncBookingToGoogleCalendar,
   syncSiteToGoogleCalendar,
 } from '../services/google/calendarSync';
+import { getGoogleSessionInfo } from '../services/google/googleAuth';
+import type { RawEmailAttachment } from '../services/parsers/deterministicParser';
+import { parseReceiptImageWithGemini } from '../services/parsers/geminiParser';
 import {
   cancelBookingManually,
+  convertBookingToExpense,
   reconcileParsedBookingEvent,
   updateBookingManually,
 } from '../services/reconciler';
@@ -151,7 +158,10 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   } | null>(null);
   const [previewImage, setPreviewImage] = useState<{ filename: string; blob: Blob } | null>(null);
   const [replacingDocId, setReplacingDocId] = useState<string | undefined>(undefined);
+  const [convertingBookingId, setConvertingBookingId] = useState<string | null>(null);
+  const [pendingPdfBooking, setPendingPdfBooking] = useState<Booking | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
+  const bookingPdfInputRef = useRef<HTMLInputElement | null>(null);
 
   // Sync notesDraft when switching sites
   React.useEffect(() => {
@@ -212,9 +222,86 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
     [expenses],
   );
 
+  const docMap = useMemo(() => new Map(documents.map((d) => [d.id, d])), [documents]);
+
   const notify = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3800);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 4500);
+  };
+
+  const handleConvertBookingToCost = async (booking: Booking, localFile?: File) => {
+    setConvertingBookingId(booking.id);
+    try {
+      const settings = await getSettings();
+      let attachments: RawEmailAttachment[] = [];
+
+      if (localFile) {
+        attachments = [
+          {
+            filename: localFile.name,
+            mimeType:
+              localFile.type ||
+              (localFile.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg'),
+            size: localFile.size,
+            blob: localFile,
+          },
+        ];
+      } else if (booking.sourceEmailIds.length > 0 && getGoogleSessionInfo().connected) {
+        const provider = new GmailProvider();
+        for (const emailId of booking.sourceEmailIds) {
+          try {
+            const fetched = await provider.fetchMessageAttachments(emailId);
+            if (fetched.length > 0) {
+              attachments.push(...fetched);
+              break;
+            }
+          } catch {
+            // Non-fatal: proceed even if email fetch fails
+          }
+        }
+      }
+
+      let parsedAmount = booking.estimatedCost;
+      let parsedTax: number | undefined;
+      let parsedVendor = booking.vendor;
+      let parsedDate: string | undefined;
+      let parsedNotes: string | undefined;
+
+      const primaryAtt = attachments.find((a) => a.blob);
+      if (primaryAtt?.blob && settings.geminiApiKey.trim() && navigator.onLine) {
+        try {
+          const parsed = await parseReceiptImageWithGemini(primaryAtt.blob, allSiteNames, settings);
+          if (parsed.amount > 0) parsedAmount = parsed.amount;
+          if (parsed.tax !== undefined) parsedTax = parsed.tax;
+          if (parsed.vendor) parsedVendor = parsed.vendor;
+          if (parsed.date) parsedDate = parsed.date;
+          if (parsed.notes) parsedNotes = parsed.notes;
+        } catch {
+          // Non-fatal: still attach the PDF and convert
+        }
+      }
+
+      const res = await convertBookingToExpense(booking, {
+        amount: parsedAmount,
+        tax: parsedTax,
+        vendor: parsedVendor,
+        date: parsedDate,
+        notes: parsedNotes,
+        attachments,
+        removeItineraryItem: true,
+      });
+
+      const amtText =
+        res.expense.amount > 0 ? ` (${fmtMoney(res.expense.amount)})` : ' (enter amount in Costs)';
+      const pdfText = res.attachedDocumentId ? ' with PDF folio attached' : '';
+      notify(`Moved ${res.expense.vendor}${amtText} to Project Costs${pdfText}.`);
+      setTab('expenses');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to convert receipt to cost');
+    } finally {
+      setConvertingBookingId(null);
+      setPendingPdfBooking(null);
+    }
   };
 
   const handleSaveBooking = async (data: {
@@ -353,11 +440,12 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
     }
 
     const isSheet = /\.(xlsx|csv)$/i.test(doc.filename);
-    const isImg =
-      doc.kind === 'receipt_image' ||
-      doc.mimeType.startsWith('image/') ||
-      /\.(png|jpe?g|webp|gif|bmp)$/i.test(doc.filename);
     const isPdf = doc.mimeType === 'application/pdf' || /\.pdf$/i.test(doc.filename);
+    const isImg =
+      !isPdf &&
+      (doc.kind === 'receipt_image' ||
+        doc.mimeType.startsWith('image/') ||
+        /\.(png|jpe?g|webp|gif|bmp)$/i.test(doc.filename));
 
     if (isSheet) {
       setPreviewSheet({ doc, blob: blobRec.blob });
@@ -410,47 +498,32 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-xl font-bold tracking-tight text-white">{siteTrip.siteName}</h1>
+                {siteTrip.clientName && (
+                  <span className="rounded-md border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-xs font-medium text-violet-300">
+                    {siteTrip.clientName}
+                  </span>
+                )}
                 {siteTrip.jobCode && (
                   <span className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-xs text-sky-300">
                     {siteTrip.jobCode}
                   </span>
                 )}
                 <span className="rounded-md bg-slate-800 px-2 py-0.5 text-xs capitalize text-slate-300">
-                  {siteTrip.status}
+                  {siteTrip.status === 'upcoming' ? 'Planning' : siteTrip.status}
                 </span>
               </div>
               <p className="mt-1 text-xs text-slate-400">
                 {siteTrip.startDate} → {siteTrip.endDate}
                 {siteTrip.location ? ` • ${siteTrip.location}` : ''}
-                {` • Net Job Total: ${fmtMoney(financials.netJobTotal)}`}
+                {` • Net Cost: ${fmtMoney(financials.netJobTotal)}`}
+                {siteTrip.budget !== undefined && siteTrip.budget > 0
+                  ? ` / ${fmtMoney(siteTrip.budget)} budget`
+                  : ''}
               </p>
             </div>
           </div>
 
           <div className="no-print flex flex-wrap items-center gap-1.5">
-            <button
-              onClick={() => void handleSyncCalendar()}
-              title="Push active bookings & delete cancelled bookings in Google Calendar"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-            >
-              <Calendar className="h-3.5 w-3.5 text-sky-400" />
-              <span className="hidden sm:inline">GCal Sync</span>
-            </button>
-            <button
-              onClick={handleExportIcs}
-              title="Download .ics calendar file"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-            >
-              <Download className="h-3.5 w-3.5" />
-              .ics
-            </button>
-            <button
-              onClick={() => void handleShare()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-            >
-              <Share2 className="h-3.5 w-3.5" />
-              Share
-            </button>
             <button
               onClick={() => void handleExportExcel()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
@@ -460,20 +533,21 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
             </button>
             <button
               onClick={() => setShowEditSite(true)}
-              className="rounded-lg border border-slate-700 bg-slate-800/80 p-1.5 text-slate-300 hover:bg-slate-700 hover:text-white"
-              title="Edit Site details"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white"
+              title="Edit Project details"
             >
               <Edit3 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Edit Project</span>
             </button>
             <button
               onClick={async () => {
-                if (window.confirm(`Delete "${siteTrip.siteName}" and all its local records?`)) {
+                if (window.confirm(`Delete project "${siteTrip.siteName}" and all its local records?`)) {
                   await softDeleteSiteTrip(siteTrip.id);
                   onDeleted();
                 }
               }}
               className="rounded-lg border border-slate-800 p-1.5 text-slate-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400"
-              title="Delete Site"
+              title="Delete Project"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -487,19 +561,19 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
           </div>
         )}
 
-        {/* Sub-tabs: Expenses first, Itinerary second */}
+        {/* Sub-tabs: Project tracking first (Costs, Docs, Notes), Travel & Itinerary as subset */}
         <div className="no-print mt-4 flex gap-1 overflow-x-auto">
           {(
             [
               [
                 'expenses',
-                `Expenses (${fmtMoney(financials.netJobTotal)})${
+                `Costs (${fmtMoney(financials.netJobTotal)})${
                   reviewQueue.length > 0 ? ` • ${reviewQueue.length}!` : ''
                 }`,
               ],
-              ['itinerary', `Itinerary (${activeBookings.length})`],
               ['documents', `Docs & Excel (${documents.length})`],
-              ['notes', 'Site Notes'],
+              ['notes', 'Project Notes'],
+              ['itinerary', `Travel & Itinerary (${activeBookings.length})`],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -519,13 +593,27 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
 
       {/* Tab content */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-        {/* ==================== ITINERARY TAB ==================== */}
+        {/* ==================== TRAVEL & ITINERARY TAB (PROJECT SUBSET) ==================== */}
         {tab === 'itinerary' && (
           <div className="mx-auto max-w-4xl space-y-5">
+            <input
+              ref={bookingPdfInputRef}
+              type="file"
+              accept="application/pdf,.pdf,image/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f && pendingPdfBooking) {
+                  void handleConvertBookingToCost(pendingPdfBooking, f);
+                }
+                e.target.value = '';
+              }}
+            />
+
             {reviewQueue.length > 0 && (
               <div className="flex items-center justify-between rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
                 <span>
-                  <strong>{reviewQueue.length} plan change(s)</strong> need quick refund/credit verification in Expenses so your job total stays accurate.
+                  <strong>{reviewQueue.length} item(s)</strong> need quick verification in Costs so your project total stays accurate.
                 </span>
                 <button
                   onClick={() => setTab('expenses')}
@@ -536,20 +624,45 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
               </div>
             )}
 
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-400">
-                Active Schedule (Flights, Hotels, Cars)
+                Project Travel &amp; Itinerary (Flights, Hotels, Cars)
               </h2>
-              <button
-                onClick={() => {
-                  setEditingBooking(undefined);
-                  setShowBookingModal(true);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add Booking
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  onClick={() => void handleSyncCalendar()}
+                  title="Push active bookings & delete cancelled bookings in Google Calendar"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                >
+                  <Calendar className="h-3.5 w-3.5 text-sky-400" />
+                  GCal Sync
+                </button>
+                <button
+                  onClick={handleExportIcs}
+                  title="Download .ics calendar file"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  .ics
+                </button>
+                <button
+                  onClick={() => void handleShare()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  Share
+                </button>
+                <button
+                  onClick={() => {
+                    setEditingBooking(undefined);
+                    setShowBookingModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Booking
+                </button>
+              </div>
             </div>
 
             {activeBookings.length === 0 ? (
@@ -628,12 +741,37 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                             <Copy className="h-3 w-3 text-slate-400" />
                           </button>
 
-                          <div className="flex items-center gap-1">
+                          <div className="flex flex-wrap items-center justify-end gap-1">
                             {b.estimatedCost !== undefined && (
                               <span className="mr-2 font-mono text-xs text-slate-300">
                                 {fmtMoney(b.estimatedCost)}
                               </span>
                             )}
+                            <button
+                              disabled={convertingBookingId === b.id}
+                              onClick={() => void handleConvertBookingToCost(b)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                              title="Is this actually a receipt/folio? Automatically fetches its Gmail PDF (if linked), parses the total, logs it in Costs, and removes it from Itinerary"
+                            >
+                              {convertingBookingId === b.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Receipt className="h-3.5 w-3.5" />
+                              )}
+                              Move to Costs
+                            </button>
+                            <button
+                              disabled={convertingBookingId === b.id}
+                              onClick={() => {
+                                setPendingPdfBooking(b);
+                                bookingPdfInputRef.current?.click();
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-xs text-sky-300 hover:bg-sky-500/20 disabled:opacity-50"
+                              title="Attach a local PDF folio/receipt and move this item to Costs"
+                            >
+                              <FileText className="h-3.5 w-3.5" />
+                              PDF → Cost
+                            </button>
                             <button
                               onClick={() => {
                                 setEditingBooking(b);
@@ -865,15 +1003,29 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                             </td>
                             <td className="px-4 py-2.5 text-right">
                               <div className="inline-flex items-center gap-1">
-                                {exp.receiptDocumentId && (
-                                  <button
-                                    onClick={() => void openReceiptByDocId(exp.receiptDocumentId!)}
-                                    className="rounded p-1 text-sky-400 hover:bg-slate-800 hover:text-sky-300"
-                                    title="View receipt photo"
-                                  >
-                                    <ImageIcon className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
+                                {exp.receiptDocumentId && (() => {
+                                  const linkedDoc = docMap.get(exp.receiptDocumentId);
+                                  const isLinkedPdf =
+                                    linkedDoc?.mimeType === 'application/pdf' ||
+                                    Boolean(linkedDoc?.filename.toLowerCase().endsWith('.pdf'));
+                                  return (
+                                    <button
+                                      onClick={() => void openReceiptByDocId(exp.receiptDocumentId!)}
+                                      className="rounded p-1 text-sky-400 hover:bg-slate-800 hover:text-sky-300"
+                                      title={
+                                        isLinkedPdf
+                                          ? `Open attached PDF (${linkedDoc?.filename || 'folio.pdf'})`
+                                          : 'View receipt photo'
+                                      }
+                                    >
+                                      {isLinkedPdf ? (
+                                        <FileText className="h-3.5 w-3.5 text-rose-400" />
+                                      ) : (
+                                        <ImageIcon className="h-3.5 w-3.5" />
+                                      )}
+                                    </button>
+                                  );
+                                })()}
                                 <button
                                   onClick={async () => {
                                     const ts = nowIso();
@@ -1093,7 +1245,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
           onClose={() => setShowEditSite(false)}
           onSave={async (patch) => {
             await db.siteTrips.update(siteTrip.id, { ...patch, updatedAt: nowIso() });
-            notify('Site details updated.');
+            notify('Project details updated.');
           }}
         />
       )}

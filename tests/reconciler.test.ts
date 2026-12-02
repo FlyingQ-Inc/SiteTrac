@@ -9,6 +9,7 @@ import {
 } from '../src/services/parsers/deterministicParser';
 import {
   cancelBookingManually,
+  convertBookingToExpense,
   reconcileParsedBookingEvent,
 } from '../src/services/reconciler';
 import { loadSampleWorkTravelData, removeDemoSites } from '../src/services/seedDemoData';
@@ -424,5 +425,133 @@ describe('SiteTrac parser & reconciliation engine', () => {
     expect(after?.siteTripId).toBe('site_dest');
     expect(after?.reviewStatus).toBe('confirmed');
     expect(after?.reviewReason).toBeUndefined();
+  });
+
+  it('auto-logs PDF hotel folio / rental receipts straight into Costs with attached PDF instead of creating itinerary items', async () => {
+    await testDb.siteTrips.put({
+      id: 'proj_midland',
+      siteName: 'Midland Substation 402',
+      clientName: 'Summit Utility',
+      budget: 2500,
+      startDate: '2026-12-10',
+      endDate: '2026-12-15',
+      status: 'active',
+      notes: '',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    });
+
+    const pdfBlob = new Blob(['%PDF-1.4 fake hotel folio bytes'], { type: 'application/pdf' });
+    const parsedFolio = parseEmailDeterministic({
+      id: 'folio_hotel_1',
+      subject: 'Your Courtyard by Marriott Folio — Thank you for staying',
+      from: 'Courtyard <folios@marriott.com>',
+      receivedAt: '2026-12-14T10:00:00Z',
+      textBody: 'Thank you for staying with us. Your folio is attached. Total Charged: $612.40',
+      attachments: [
+        {
+          filename: 'Courtyard_Folio_88412.pdf',
+          mimeType: 'application/pdf',
+          blob: pdfBlob,
+        },
+      ],
+    });
+
+    expect(parsedFolio.event.eventType).toBe('receipt');
+    expect(parsedFolio.confidence).toBe('low'); // Always eligible for Gemini PDF parsing
+
+    const res = await reconcileParsedBookingEvent(
+      parsedFolio.event,
+      {
+        source: 'gmail',
+        emailId: 'folio_hotel_1',
+        subject: 'Your Courtyard by Marriott Folio — Thank you for staying',
+        attachments: [
+          {
+            filename: 'Courtyard_Folio_88412.pdf',
+            mimeType: 'application/pdf',
+            blob: pdfBlob,
+          },
+        ],
+      },
+      testDb,
+    );
+
+    expect(res.action).toBe('expense_logged');
+    expect(res.siteTrip?.id).toBe('proj_midland');
+    expect(res.attachedDocumentId).toBeTruthy();
+
+    // Must NOT create a redundant itinerary booking
+    const bookings = (await testDb.bookings.toArray()).filter((b) => !b.deletedAt);
+    expect(bookings).toHaveLength(0);
+
+    // Must save the PDF to Documents and link it to the lodging Expense
+    const docs = await testDb.documents.toArray();
+    expect(docs).toHaveLength(1);
+    expect(docs[0].filename).toBe('Courtyard_Folio_88412.pdf');
+
+    const expenses = await testDb.expenses.toArray();
+    expect(expenses).toHaveLength(1);
+    expect(expenses[0].category).toBe('lodging');
+    expect(expenses[0].amount).toBe(612.4);
+    expect(expenses[0].receiptDocumentId).toBe(docs[0].id);
+  });
+
+  it('converts an existing receipt itinerary item into a Cost with attached PDF and removes it from Itinerary', async () => {
+    await testDb.siteTrips.put({
+      id: 'proj_alpha',
+      siteName: 'Alpha Site',
+      startDate: '2026-12-01',
+      endDate: '2026-12-05',
+      status: 'active',
+      notes: '',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    });
+
+    const created = await reconcileParsedBookingEvent(
+      {
+        isTravelBooking: true,
+        eventType: 'new',
+        bookingType: 'car',
+        confirmationCode: 'ENT99123',
+        vendor: 'Enterprise',
+        startAt: '2026-12-01T10:00:00Z',
+        endAt: '2026-12-05T10:00:00Z',
+        summary: 'Enterprise receipt imported as booking without cost',
+      },
+      { source: 'gmail', emailId: 'ent_msg_1', targetSiteTripId: 'proj_alpha' },
+      testDb,
+    );
+
+    expect(created.booking).toBeTruthy();
+    expect(await testDb.expenses.count()).toBe(0);
+
+    const receiptPdf = new Blob(['%PDF-1.4 enterprise receipt'], { type: 'application/pdf' });
+    const converted = await convertBookingToExpense(
+      created.booking!,
+      {
+        amount: 348.75,
+        tax: 32.1,
+        attachments: [
+          {
+            filename: 'Enterprise_Receipt_ENT99123.pdf',
+            mimeType: 'application/pdf',
+            blob: receiptPdf,
+          },
+        ],
+        removeItineraryItem: true,
+      },
+      testDb,
+    );
+
+    expect(converted.removedBooking).toBe(true);
+    expect(converted.attachedDocumentId).toBeTruthy();
+    expect(converted.expense.category).toBe('rental_car');
+    expect(converted.expense.amount).toBe(348.75);
+    expect(converted.expense.receiptDocumentId).toBe(converted.attachedDocumentId);
+
+    const activeBookings = (await testDb.bookings.toArray()).filter((b) => !b.deletedAt);
+    expect(activeBookings).toHaveLength(0);
   });
 });

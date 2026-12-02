@@ -1,4 +1,11 @@
-import { createId, db, nowIso, type SiteTracDB } from '../db/database';
+import {
+  createId,
+  db,
+  nowIso,
+  saveDocumentWithBlob,
+  sha256Blob,
+  type SiteTracDB,
+} from '../db/database';
 import {
   bookingCategory,
   roundMoney,
@@ -7,16 +14,20 @@ import {
   type BookingDetails,
   type BookingRevision,
   type BookingType,
+  type DocumentKind,
   type Expense,
+  type ExpenseCategory,
   type ParsedBookingEvent,
   type SiteTrip,
 } from '../types/models';
+import type { RawEmailAttachment } from './parsers/deterministicParser';
 
 export interface ReconcileSourceMeta {
   source: 'gmail' | 'outlook' | 'manual' | 'paste';
   emailId?: string;
   subject?: string;
   targetSiteTripId?: string;
+  attachments?: RawEmailAttachment[];
 }
 
 export interface ReconcileResult {
@@ -24,7 +35,55 @@ export interface ReconcileResult {
   booking?: Booking;
   siteTrip?: SiteTrip;
   flaggedExpenses: Expense[];
+  attachedDocumentId?: string;
   summary: string;
+}
+
+/**
+ * Saves email PDF folios / receipt image attachments into the project's Documents vault,
+ * deduplicated by sha256 per siteTripId so Force Re-Check never creates duplicate docs.
+ * Returns the primary document ID (preferring PDFs).
+ */
+async function saveEmailAttachmentsToSite(
+  attachments: RawEmailAttachment[] | undefined,
+  siteTripId: string,
+  notes: string | undefined,
+  database: SiteTracDB,
+): Promise<string | undefined> {
+  if (!attachments || attachments.length === 0) return undefined;
+  const existingDocs = (
+    await database.documents.where('siteTripId').equals(siteTripId).toArray()
+  ).filter((d) => !d.deletedAt);
+
+  let primaryDocId: string | undefined;
+
+  for (const att of attachments) {
+    if (!att.blob) continue;
+    const hash = await sha256Blob(att.blob);
+    const dup = existingDocs.find((d) => d.sha256 === hash);
+    if (dup) {
+      if (!primaryDocId) primaryDocId = dup.id;
+      continue;
+    }
+
+    const isPdf =
+      att.mimeType === 'application/pdf' || att.filename.toLowerCase().endsWith('.pdf');
+    const kind: DocumentKind = isPdf ? 'confirmation_pdf' : 'receipt_image';
+    const saved = await saveDocumentWithBlob(
+      {
+        siteTripId,
+        kind,
+        file: att.blob,
+        filename: att.filename,
+        notes,
+      },
+      database,
+    );
+    existingDocs.push(saved);
+    if (!primaryDocId) primaryDocId = saved.id;
+  }
+
+  return primaryDocId;
 }
 
 export function normalizeCode(code?: string): string {
@@ -237,11 +296,19 @@ export async function reconcileParsedBookingEvent(
 ): Promise<ReconcileResult> {
   const ts = nowIso();
 
-  // ---------- 0. STANDALONE DIGITAL EXPENSE RECEIPT (DoorDash, Toast/Square QR, Uber, Parking, etc.) ----------
-  if (event.eventType === 'expense_receipt' || (!event.isTravelBooking && event.isExpenseReceipt)) {
+  // ---------- 0. STANDALONE DIGITAL EXPENSE RECEIPT OR UNMATCHED FOLIO/RECEIPT ----------
+  const isUnmatchedBookingReceipt =
+    event.eventType === 'receipt' && !(await findMatchingBooking(event, database));
+
+  if (
+    event.eventType === 'expense_receipt' ||
+    (!event.isTravelBooking && event.isExpenseReceipt) ||
+    isUnmatchedBookingReceipt
+  ) {
     const expPayload = event.expense;
     const amount = roundMoney(expPayload?.amount ?? event.totalCost ?? 0);
-    if (amount <= 0) {
+    const hasReceiptAttachment = Boolean(meta.attachments?.some((a) => Boolean(a.blob)));
+    if (amount <= 0 && !hasReceiptAttachment) {
       return {
         action: 'ignored',
         flaggedExpenses: [],
@@ -255,32 +322,71 @@ export async function reconcileParsedBookingEvent(
     if (meta.emailId) {
       const existingByEmail = allActiveExpenses.find((e) => e.sourceEmailId === meta.emailId);
       if (existingByEmail) {
+        const attachedDocId = await saveEmailAttachmentsToSite(
+          meta.attachments,
+          existingByEmail.siteTripId,
+          `Receipt from ${meta.subject || existingByEmail.vendor}`,
+          database,
+        );
+        const needsUpdate =
+          (attachedDocId && !existingByEmail.receiptDocumentId) ||
+          (amount > 0 && existingByEmail.amount <= 0);
+        if (needsUpdate) {
+          await database.expenses.put({
+            ...existingByEmail,
+            amount: amount > 0 ? amount : existingByEmail.amount,
+            receiptDocumentId: existingByEmail.receiptDocumentId || attachedDocId,
+            updatedAt: ts,
+          });
+        }
         const siteTrip = await database.siteTrips.get(existingByEmail.siteTripId);
         return {
           action: 'expense_logged',
           siteTrip,
           flaggedExpenses: [],
-          summary: `Already logged ${existingByEmail.vendor} ($${existingByEmail.amount.toFixed(2)})`,
+          attachedDocumentId: existingByEmail.receiptDocumentId || attachedDocId,
+          summary: `Already logged ${existingByEmail.vendor} ($${(amount > 0 ? amount : existingByEmail.amount).toFixed(2)})`,
         };
       }
     }
 
-    const receiptDate = expPayload?.date ? toIsoDate(expPayload.date) : toIsoDate(ts);
-    const vendor = expPayload?.vendor || event.vendor || 'Digital Receipt';
-    const category = expPayload?.category ?? 'meals';
+    const receiptDate = expPayload?.date
+      ? toIsoDate(expPayload.date)
+      : event.startAt
+        ? toIsoDate(event.startAt)
+        : toIsoDate(ts);
+    const vendor =
+      expPayload?.vendor ||
+      event.vendor ||
+      event.hotel?.propertyName ||
+      event.car?.agency ||
+      event.flight?.airline ||
+      'Receipt / Folio';
+    const category: ExpenseCategory =
+      expPayload?.category ??
+      (event.bookingType ? bookingCategory(event.bookingType) : 'meals');
 
-    const duplicateReceipt = allActiveExpenses.find((e) => {
-      if (e.inputMethod !== 'email_sync' || e.entryType !== 'charge') return false;
-      if (e.category !== category) return false;
-      if (daysBetween(e.date, receiptDate) > 1.5) return false;
-      if (!vendorsLikelySameReceipt(e.vendor, vendor)) return false;
-      const diff = Math.abs(e.amount - amount);
-      const maxAmt = Math.max(e.amount, amount, 1);
-      // Same amount (exact duplicate) OR within 25% (e.g. confirmation estimate vs final receipt with tip/refund)
-      return diff <= 0.05 || diff / maxAmt <= 0.25;
-    });
+    const duplicateReceipt =
+      amount > 0
+        ? allActiveExpenses.find((e) => {
+            if (e.inputMethod !== 'email_sync' || e.entryType !== 'charge') return false;
+            if (e.category !== category) return false;
+            if (daysBetween(e.date, receiptDate) > 1.5) return false;
+            if (!vendorsLikelySameReceipt(e.vendor, vendor)) return false;
+            const diff = Math.abs(e.amount - amount);
+            const maxAmt = Math.max(e.amount, amount, 1);
+            // Same amount (exact duplicate) OR within 25% (e.g. confirmation estimate vs final receipt with tip/refund)
+            return diff <= 0.05 || diff / maxAmt <= 0.25;
+          })
+        : undefined;
 
     if (duplicateReceipt) {
+      const attachedDocId = await saveEmailAttachmentsToSite(
+        meta.attachments,
+        duplicateReceipt.siteTripId,
+        `Receipt from ${meta.subject || vendor}`,
+        database,
+      );
       const amountChanged = Math.abs(duplicateReceipt.amount - amount) > 0.01;
       const updatedVendor =
         vendor.length > duplicateReceipt.vendor.length ? vendor : duplicateReceipt.vendor;
@@ -293,6 +399,7 @@ export async function reconcileParsedBookingEvent(
         vendor: updatedVendor,
         amount,
         tax: expPayload?.tax !== undefined ? roundMoney(expPayload.tax) : duplicateReceipt.tax,
+        receiptDocumentId: duplicateReceipt.receiptDocumentId || attachedDocId,
         notes: mergedNotes,
         updatedAt: ts,
       };
@@ -302,6 +409,7 @@ export async function reconcileParsedBookingEvent(
         action: 'expense_logged',
         siteTrip,
         flaggedExpenses: [],
+        attachedDocumentId: updated.receiptDocumentId,
         summary: amountChanged
           ? `Updated ${updatedVendor} from final receipt ($${duplicateReceipt.amount.toFixed(2)} → $${amount.toFixed(2)})`
           : `Merged duplicate confirmation/receipt for ${updatedVendor} ($${amount.toFixed(2)})`,
@@ -342,11 +450,20 @@ export async function reconcileParsedBookingEvent(
     }
 
     const targetSiteId = matchedTrip ? matchedTrip.id : UNCLASSIFIED_SITE_ID;
+    const attachedDocId = await saveEmailAttachmentsToSite(
+      meta.attachments,
+      targetSiteId,
+      `Folio / receipt from ${meta.subject || vendor}`,
+      database,
+    );
+
     const noteParts = [
       expPayload?.notes || meta.subject || '',
+      event.confirmationCode ? `Conf #${normalizeCode(event.confirmationCode)}` : '',
       expPayload?.tip ? `Includes $${expPayload.tip.toFixed(2)} tip` : '',
     ].filter(Boolean);
 
+    const needsAmountEntry = amount <= 0;
     const logged = await createFlaggedExpense(
       database,
       {
@@ -359,10 +476,13 @@ export async function reconcileParsedBookingEvent(
         tax: expPayload?.tax !== undefined ? roundMoney(expPayload.tax) : undefined,
         currency: expPayload?.currency || event.currency || 'USD',
         inputMethod: meta.source === 'manual' ? 'text' : 'email_sync',
-        reviewStatus: matchedByDate ? 'confirmed' : 'needs_review',
-        reviewReason: matchedByDate
-          ? undefined
-          : `Unclassified receipt (${vendor}, $${amount.toFixed(2)}) — sort into a Work Site.`,
+        reviewStatus: matchedByDate && !needsAmountEntry ? 'confirmed' : 'needs_review',
+        reviewReason: needsAmountEntry
+          ? `PDF folio/receipt attached (${vendor}) — enter or verify total amount.`
+          : matchedByDate
+            ? undefined
+            : `Unclassified receipt (${vendor}, $${amount.toFixed(2)}) — assign to a Project.`,
+        receiptDocumentId: attachedDocId,
         sourceEmailId: meta.emailId,
         notes: noteParts.join(' • ') || undefined,
       },
@@ -373,9 +493,10 @@ export async function reconcileParsedBookingEvent(
       action: 'expense_logged',
       siteTrip: matchedTrip,
       flaggedExpenses: [logged],
+      attachedDocumentId: attachedDocId,
       summary: matchedTrip
-        ? `Logged ${vendor} receipt ($${amount.toFixed(2)}) to ${matchedTrip.siteName}`
-        : `Sent ${vendor} receipt ($${amount.toFixed(2)}) to Unclassified Receipts`,
+        ? `Logged ${vendor} receipt${amount > 0 ? ` ($${amount.toFixed(2)})` : ' (PDF attached)'} to ${matchedTrip.siteName}`
+        : `Sent ${vendor} receipt${amount > 0 ? ` ($${amount.toFixed(2)})` : ' (PDF attached)'} to Receipts Inbox`,
     };
   }
 
@@ -527,9 +648,9 @@ export async function reconcileParsedBookingEvent(
     };
   }
 
-  // ---------- 2. MODIFICATION / UPDATE TO EXISTING BOOKING ----------
+  // ---------- 2. MODIFICATION / UPDATE / FOLIO RECEIPT FOR EXISTING BOOKING ----------
   if (existing) {
-    const newCost = event.totalCost ?? existing.estimatedCost;
+    const newCost = event.expense?.amount ?? event.totalCost ?? existing.estimatedCost;
     const prevCost = existing.estimatedCost ?? 0;
     const costDiff =
       event.costDelta !== undefined
@@ -537,6 +658,13 @@ export async function reconcileParsedBookingEvent(
         : newCost !== undefined && prevCost > 0 && Math.abs(newCost - prevCost) > 0.01
           ? roundMoney(newCost - prevCost)
           : 0;
+
+    const attachedDocId = await saveEmailAttachmentsToSite(
+      meta.attachments,
+      existing.siteTripId,
+      `Attachment from ${meta.subject || existing.vendor} (${existing.confirmationCode})`,
+      database,
+    );
 
     const revision: BookingRevision = {
       id: createId('rev'),
@@ -573,12 +701,12 @@ export async function reconcileParsedBookingEvent(
 
     await database.bookings.put(updatedBooking);
 
-    // If no initial charge existed yet and we now have a cost, record it
+    // If no initial charge existed yet and we now have a cost (or PDF folio), record it
     const existingCharges = (
       await database.expenses.where('bookingId').equals(existing.id).toArray()
     ).filter((e) => !e.deletedAt && e.entryType === 'charge');
 
-    if (existingCharges.length === 0 && newCost && newCost > 0) {
+    if (existingCharges.length === 0 && ((newCost && newCost > 0) || attachedDocId)) {
       const exp = await createFlaggedExpense(
         database,
         {
@@ -587,17 +715,39 @@ export async function reconcileParsedBookingEvent(
           entryType: 'charge',
           category: bookingCategory(existing.type),
           vendor: updatedBooking.vendor,
-          date: toIsoDate(updatedBooking.startAt),
-          amount: roundMoney(newCost),
+          date: event.expense?.date
+            ? toIsoDate(event.expense.date)
+            : toIsoDate(updatedBooking.startAt),
+          amount: roundMoney(newCost ?? 0),
+          tax: event.expense?.tax !== undefined ? roundMoney(event.expense.tax) : undefined,
           currency: updatedBooking.currency,
           inputMethod: meta.source === 'manual' ? 'text' : 'email_sync',
-          reviewStatus: 'confirmed',
-          notes: `Imported from booking ${updatedBooking.confirmationCode}`,
+          reviewStatus: newCost && newCost > 0 ? 'confirmed' : 'needs_review',
+          reviewReason:
+            newCost && newCost > 0
+              ? undefined
+              : `PDF folio attached for ${updatedBooking.vendor} (${updatedBooking.confirmationCode}) — verify total amount.`,
+          receiptDocumentId: attachedDocId,
+          sourceEmailId: meta.emailId,
+          notes: `Imported from booking ${updatedBooking.confirmationCode}${attachedDocId ? ' (folio/receipt attached)' : ''}`,
         },
         ts,
       );
       flaggedExpenses.push(exp);
-    } else if (Math.abs(costDiff) > 0.01) {
+    } else if (existingCharges.length > 0 && attachedDocId && !existingCharges[0].receiptDocumentId) {
+      // Attach the newly arrived PDF folio directly to the existing booking expense
+      await database.expenses.put({
+        ...existingCharges[0],
+        receiptDocumentId: attachedDocId,
+        tax:
+          event.expense?.tax !== undefined
+            ? roundMoney(event.expense.tax)
+            : existingCharges[0].tax,
+        updatedAt: ts,
+      });
+    }
+
+    if (existingCharges.length > 0 && Math.abs(costDiff) > 0.01) {
       const isExtra = costDiff > 0;
       const exp = await createFlaggedExpense(
         database,
@@ -615,6 +765,7 @@ export async function reconcileParsedBookingEvent(
           reviewReason: isExtra
             ? `Booking ${updatedBooking.confirmationCode} modified — fare/rate increased by $${Math.abs(costDiff).toFixed(2)}.`
             : `Booking ${updatedBooking.confirmationCode} modified — price decreased by $${Math.abs(costDiff).toFixed(2)}; confirm refund or credit.`,
+          receiptDocumentId: attachedDocId,
           notes: event.summary,
         },
         ts,
@@ -695,7 +846,14 @@ export async function reconcileParsedBookingEvent(
 
   await database.bookings.put(newBooking);
 
-  if (newBooking.estimatedCost && newBooking.estimatedCost > 0) {
+  const attachedDocId = await saveEmailAttachmentsToSite(
+    meta.attachments,
+    siteTrip.id,
+    `Confirmation / receipt for ${newBooking.vendor} (${newBooking.confirmationCode})`,
+    database,
+  );
+
+  if ((newBooking.estimatedCost && newBooking.estimatedCost > 0) || attachedDocId) {
     const exp = await createFlaggedExpense(
       database,
       {
@@ -705,10 +863,17 @@ export async function reconcileParsedBookingEvent(
         category: bookingCategory(bookingType),
         vendor: newBooking.vendor,
         date: toIsoDate(newBooking.startAt),
-        amount: newBooking.estimatedCost,
+        amount: roundMoney(newBooking.estimatedCost ?? 0),
         currency: newBooking.currency,
         inputMethod: meta.source === 'manual' ? 'text' : 'email_sync',
-        reviewStatus: 'confirmed',
+        reviewStatus:
+          newBooking.estimatedCost && newBooking.estimatedCost > 0 ? 'confirmed' : 'needs_review',
+        reviewReason:
+          newBooking.estimatedCost && newBooking.estimatedCost > 0
+            ? undefined
+            : `PDF attachment saved for ${newBooking.vendor} (${newBooking.confirmationCode}) — verify total cost.`,
+        receiptDocumentId: attachedDocId,
+        sourceEmailId: meta.emailId,
         notes: `Auto-logged from ${bookingType} booking ${newBooking.confirmationCode}`,
       },
       ts,
@@ -721,6 +886,7 @@ export async function reconcileParsedBookingEvent(
     booking: newBooking,
     siteTrip,
     flaggedExpenses,
+    attachedDocumentId: attachedDocId,
     summary: `Added ${newBooking.vendor} (${newBooking.confirmationCode}) to ${siteTrip.siteName}`,
   };
 }
@@ -848,4 +1014,99 @@ async function createFlaggedExpense(
   };
   await database.expenses.put(exp);
   return exp;
+}
+
+/**
+ * Converts an itinerary booking (such as a hotel folio or rental receipt that was previously
+ * imported into Itinerary) into a Project Cost entry, attaching its PDF folio/receipt if provided
+ * and optionally removing the receipt-only itinerary card.
+ */
+export async function convertBookingToExpense(
+  booking: Booking,
+  options: {
+    amount?: number;
+    tax?: number;
+    vendor?: string;
+    date?: string;
+    notes?: string;
+    attachments?: RawEmailAttachment[];
+    removeItineraryItem?: boolean;
+  } = {},
+  database: SiteTracDB = db,
+): Promise<{ expense: Expense; attachedDocumentId?: string; removedBooking: boolean }> {
+  const ts = nowIso();
+  const attachedDocId = await saveEmailAttachmentsToSite(
+    options.attachments,
+    booking.siteTripId,
+    `Folio / receipt for ${options.vendor || booking.vendor} (${booking.confirmationCode})`,
+    database,
+  );
+
+  const amount = roundMoney(options.amount ?? booking.estimatedCost ?? 0);
+  const vendor = options.vendor?.trim() || booking.vendor;
+  const date = options.date ? toIsoDate(options.date) : toIsoDate(booking.startAt);
+  const existingCharges = (
+    await database.expenses.where('bookingId').equals(booking.id).toArray()
+  ).filter((e) => !e.deletedAt && e.entryType === 'charge');
+
+  let expense: Expense;
+  if (existingCharges.length > 0) {
+    expense = {
+      ...existingCharges[0],
+      vendor,
+      date,
+      amount: amount > 0 ? amount : existingCharges[0].amount,
+      tax: options.tax !== undefined ? roundMoney(options.tax) : existingCharges[0].tax,
+      receiptDocumentId: attachedDocId || existingCharges[0].receiptDocumentId,
+      reviewStatus:
+        (amount > 0 ? amount : existingCharges[0].amount) > 0 ? 'confirmed' : 'needs_review',
+      reviewReason:
+        (amount > 0 ? amount : existingCharges[0].amount) > 0
+          ? undefined
+          : `Receipt converted from itinerary (${vendor}) — enter final total.`,
+      notes: options.notes || existingCharges[0].notes,
+      updatedAt: ts,
+    };
+    await database.expenses.put(expense);
+  } else {
+    expense = await createFlaggedExpense(
+      database,
+      {
+        siteTripId: booking.siteTripId,
+        bookingId: options.removeItineraryItem ? undefined : booking.id,
+        entryType: 'charge',
+        category: bookingCategory(booking.type),
+        vendor,
+        date,
+        amount,
+        tax: options.tax !== undefined ? roundMoney(options.tax) : undefined,
+        currency: booking.currency || 'USD',
+        inputMethod: booking.sourceEmailIds.length > 0 ? 'email_sync' : 'text',
+        reviewStatus: amount > 0 ? 'confirmed' : 'needs_review',
+        reviewReason:
+          amount > 0
+            ? undefined
+            : `Receipt converted from itinerary (${vendor}) — enter or verify final total.`,
+        receiptDocumentId: attachedDocId,
+        sourceEmailId: booking.sourceEmailIds[0],
+        notes:
+          options.notes ||
+          `Converted from ${booking.type} receipt (${booking.confirmationCode})${
+            attachedDocId ? ' • PDF attached' : ''
+          }`,
+      },
+      ts,
+    );
+  }
+
+  let removedBooking = false;
+  if (options.removeItineraryItem !== false) {
+    await database.bookings.update(booking.id, {
+      deletedAt: ts,
+      updatedAt: ts,
+    });
+    removedBooking = true;
+  }
+
+  return { expense, attachedDocumentId: attachedDocId, removedBooking };
 }

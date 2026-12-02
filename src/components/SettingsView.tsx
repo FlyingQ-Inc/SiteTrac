@@ -18,9 +18,11 @@ import {
   connectGoogleAccount,
   getGoogleSessionInfo,
   signOutGoogle,
+  subscribeGoogleAuth,
 } from '../services/google/googleAuth';
 import { testGeminiApiKey } from '../services/parsers/geminiParser';
 import { loadSampleWorkTravelData, removeDemoSites } from '../services/seedDemoData';
+import { runAutomatedSync } from '../services/sync/autoSync';
 import {
   isFolderSyncSupported,
   LocalFolderSyncAdapter,
@@ -49,6 +51,9 @@ export const SettingsView: React.FC = () => {
 
   useEffect(() => {
     void getSettings().then(setSettings);
+    return subscribeGoogleAuth(() => {
+      setGoogleSession(getGoogleSessionInfo());
+    });
   }, []);
 
   const persist = async (patch: Partial<AppSettings>) => {
@@ -71,8 +76,17 @@ export const SettingsView: React.FC = () => {
         prompt: 'select_account',
         loginHint: settings.googleLoginHint,
       });
+      if (res.email) {
+        const updated = await saveSettings({ googleLoginHint: res.email });
+        setSettings(updated);
+      }
       setGoogleSession(getGoogleSessionInfo());
-      setMessage(`Connected Google account (${res.email || 'authorized'}) for Gmail, Calendar & Drive.`);
+      setMessage(
+        `Connected Google account (${res.email || 'authorized'}) — saved for automatic silent reconnect & Drive sync.`,
+      );
+      if (settings.autoSyncDrive) {
+        void runAutomatedSync({ includeGmail: true, reason: 'post_connect' });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Google sign-in failed');
     } finally {
@@ -239,7 +253,16 @@ export const SettingsView: React.FC = () => {
           )}
         </div>
 
-        <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-4 sm:grid-cols-3">
+          <label className="flex items-center gap-2.5 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={settings.autoSyncDrive}
+              onChange={(e) => void persist({ autoSyncDrive: e.target.checked })}
+              className="rounded border-slate-700 bg-slate-950"
+            />
+            Auto-sync Google Drive on launch &amp; after edits
+          </label>
           <label className="flex items-center gap-2.5 text-xs text-slate-300">
             <input
               type="checkbox"
@@ -247,7 +270,7 @@ export const SettingsView: React.FC = () => {
               onChange={(e) => void persist({ autoSyncGmailOnOpen: e.target.checked })}
               className="rounded border-slate-700 bg-slate-950"
             />
-            Auto-check Gmail on app launch (when signed in)
+            Auto-check Gmail &amp; PDF folios on launch
           </label>
           <label className="flex items-center gap-2.5 text-xs text-slate-300">
             <input

@@ -38,14 +38,26 @@ export async function parseEmailHybrid(
   settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
 ): Promise<HybridParseResult> {
   const stage1 = parseEmailDeterministic(email);
+  const hasAttachmentBlob = Boolean(email.attachments?.some((a) => Boolean(a.blob)));
 
   // Skip obviously irrelevant emails immediately without burning API calls
-  if (!stage1.event.isTravelBooking && !stage1.event.isExpenseReceipt && stage1.confidence === 'high') {
+  // (unless the email carries a PDF/image attachment that may be a folio/receipt)
+  if (
+    !hasAttachmentBlob &&
+    !stage1.event.isTravelBooking &&
+    !stage1.event.isExpenseReceipt &&
+    stage1.confidence === 'high'
+  ) {
     return { event: stage1.event, engine: 'deterministic_rules' };
   }
 
-  // High-confidence Schema.org new booking needs no AI call
-  if (stage1.usedSchemaOrg && stage1.confidence === 'high' && stage1.event.eventType === 'new') {
+  // High-confidence Schema.org new booking needs no AI call (unless a PDF folio is attached)
+  if (
+    !hasAttachmentBlob &&
+    stage1.usedSchemaOrg &&
+    stage1.confidence === 'high' &&
+    stage1.event.eventType === 'new'
+  ) {
     return { event: stage1.event, engine: 'schema_org' };
   }
 

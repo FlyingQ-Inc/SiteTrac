@@ -121,8 +121,8 @@ export async function testGeminiApiKey(
 }
 
 /**
- * Parses a travel email (confirmation, schedule change, cancellation, or receipt)
- * with context of currently active confirmation codes so changes match cleanly.
+ * Parses a travel email (confirmation, schedule change, cancellation, or receipt/folio)
+ * with context of currently active confirmation codes AND any attached PDF/image folios.
  */
 export async function parseEmailWithGemini(
   email: RawEmailInput,
@@ -135,44 +135,52 @@ export async function parseEmailWithGemini(
     .map((b) => `- ${b.type.toUpperCase()} | ${b.vendor} | code=${b.confirmationCode} | ${b.startAt}`)
     .join('\n');
 
-  const prompt = `You are a travel itinerary AND work-expense receipt parser for a work travel app.
-Analyze the email below and return ONLY valid JSON matching this schema:
+  const attachmentSummary =
+    email.attachments && email.attachments.length > 0
+      ? email.attachments.map((a) => `${a.filename} (${a.mimeType})`).join(', ')
+      : '(none)';
+
+  const prompt = `You are a project cost, receipt/folio, AND work-travel itinerary parser for SiteTrac.
+Analyze the email AND any attached PDF/image files below and return ONLY valid JSON matching this schema:
 {
-  "isTravelBooking": boolean (true ONLY for flights, hotels, or rental cars),
-  "isExpenseReceipt": boolean (true for standalone digital receipts like DoorDash, Uber Eats, Grubhub, restaurant QR-code receipts via Toast/Square/Clover/SpotOn, Uber/Lyft rides, parking, fuel, or site supplies),
+  "isTravelBooking": boolean (true ONLY for active/upcoming/modified/cancelled flights, hotels, or rental cars — set FALSE for pure post-stay folios, receipts, or invoices that are just billing records),
+  "isExpenseReceipt": boolean (true for ANY receipt, hotel folio, car rental receipt, airline receipt, DoorDash/Uber Eats/Grubhub, restaurant QR receipt via Toast/Square/Clover/SpotOn, Uber/Lyft, parking, fuel, or project supplies),
   "eventType": "new" | "modified" | "cancelled" | "receipt" | "expense_receipt" | "none",
-  "bookingType": "flight" | "hotel" | "car" (optional, only if isTravelBooking=true),
-  "confirmationCode": string (optional, PNR/reservation code),
+  "bookingType": "flight" | "hotel" | "car" (optional, if related to flight/hotel/car),
+  "confirmationCode": string (optional, PNR/reservation/folio code),
   "vendor": string (optional),
   "startAt": ISO-8601 datetime string (optional),
   "endAt": ISO-8601 datetime string (optional),
-  "totalCost": number (optional, non-negative),
+  "totalCost": number (optional, non-negative grand total),
   "costDelta": number (optional, positive for fare increase, negative for price drop),
   "refundAmount": number (optional, non-negative),
   "travelCreditAmount": number (optional, non-negative),
   "feeAmount": number (optional, cancellation or change fee),
   "currency": "USD" (optional),
   "summary": string (concise 1-sentence human summary of what happened),
-  "siteHint": string (optional, work site/city name if mentioned),
+  "siteHint": string (optional, project/work site/city name if mentioned),
   "expense": {
-    "vendor": string (actual restaurant or merchant name, e.g. "DoorDash — Chipotle" or "Roadhouse Grill", NOT just "Toast" or "Square"),
+    "vendor": string (actual merchant/hotel/agency/airline name, e.g. "Courtyard by Marriott — Midland" or "Enterprise Rent-A-Car" or "DoorDash — Chipotle"),
     "date": "YYYY-MM-DD",
-    "amount": number (final grand total charged INCLUDING tax and tip),
+    "amount": number (final grand total charged INCLUDING taxes and fees),
     "tax": number (optional),
     "tip": number (optional),
     "currency": "USD",
     "category": "airfare" | "lodging" | "rental_car" | "meals" | "fuel_parking" | "ground_transport" | "supplies" | "other",
-    "notes": string (short summary of items/meal/ride)
-  } (required when eventType="expense_receipt"),
+    "notes": string (short summary of stay/rental/items)
+  } (REQUIRED when eventType="expense_receipt" OR eventType="receipt"),
   "flight": { "airline", "flightNumber", "origin", "destination", "seat", "cabin", "ticketNumber" } (optional),
   "hotel": { "propertyName", "address", "roomType", "cancellationDeadline", "nights" } (optional),
   "car": { "agency", "pickupLocation", "dropoffLocation", "vehicleClass" } (optional)
 }
 
 CRITICAL RULES:
-- For flights, hotels, and rental cars: pay extreme attention to CANCELLATIONS, REFUNDS, TRAVEL CREDITS (eCredits), SCHEDULE CHANGES, and REBOOKINGS.
-- If the email cancels an existing reservation, set isTravelBooking=true, eventType="cancelled" and copy the exact confirmationCode.
-- If the email is a digital meal/delivery/QR-restaurant/rideshare/parking/fuel/supplies receipt (e.g., DoorDash, Uber Eats, Grubhub, Toast, Square, Clover, SpotOn, Uber, Lyft, SpotHero): set isTravelBooking=false, isExpenseReceipt=true, eventType="expense_receipt", and populate the "expense" object with the final total paid.
+- READ ATTACHED PDFs CAREFULLY: Hotel folios, rental car receipts, and airline receipts often put the real total cost, taxes, checkout date, and confirmation code INSIDE the attached PDF while the email body just says "your folio is attached".
+- FOLIOS & RECEIPTS -> COSTS: If the email is a hotel folio, rental car receipt, airline receipt, or paid invoice (e.g. "Your Folio", "Thank you for staying", "Rental Receipt", "Final Receipt", or has a receipt/folio PDF):
+  * ALWAYS set isExpenseReceipt=true and populate "expense" with the exact final grand total charged from the PDF or body (and category "lodging" / "rental_car" / "airfare" / etc.).
+  * If it matches an existing active booking in the list below (same confirmationCode or same hotel/car/airline + dates), set eventType="receipt", isTravelBooking=true, and include totalCost + confirmationCode so SiteTrac attaches the PDF and logs/updates the cost on that booking.
+  * If it does NOT match an existing booking and is a past/completed receipt or folio (NOT a brand-new upcoming reservation), set eventType="expense_receipt" and isTravelBooking=false so it goes straight into Project Costs instead of creating a redundant itinerary item!
+- CANCELLATIONS & CHANGES: For flights, hotels, and rental cars, pay extreme attention to CANCELLATIONS, REFUNDS, TRAVEL CREDITS (eCredits), SCHEDULE CHANGES, and REBOOKINGS. Copy the exact confirmationCode.
 - Ignore marketing emails, loyalty promos, and non-receipt newsletters (isTravelBooking=false, isExpenseReceipt=false, eventType="none").
 
 Currently active bookings in the user's app:
@@ -182,34 +190,57 @@ EMAIL METADATA:
 From: ${email.from}
 Subject: ${email.subject}
 Date: ${email.receivedAt}
+Attachments: ${attachmentSummary}
 
 EMAIL BODY:
 ${email.textBody.slice(0, 12000)}`;
 
-  const json = await callGeminiJson([{ text: prompt }], settings);
+  const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+
+  // Attach up to 2 PDF / receipt image blobs directly so Gemini can read folios & PDF receipts
+  const parsableAttachments = (email.attachments ?? [])
+    .filter((a) => a.blob && (a.mimeType === 'application/pdf' || a.mimeType.startsWith('image/')))
+    .slice(0, 2);
+
+  for (const att of parsableAttachments) {
+    if (!att.blob) continue;
+    parts.push({
+      inlineData: {
+        mimeType: att.mimeType || att.blob.type || 'application/pdf',
+        data: await blobToBase64(att.blob),
+      },
+    });
+  }
+
+  const json = await callGeminiJson(parts, settings);
   return ParsedBookingEventSchema.parse(stripNulls(json));
 }
 
 /**
- * Extracts structured expense details directly from a receipt image using Gemini Vision.
+ * Extracts structured expense details directly from a receipt image OR PDF folio using Gemini.
  */
 export async function parseReceiptImageWithGemini(
-  imageBlob: Blob,
+  fileBlob: Blob,
   siteNames: string[],
   settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
 ): Promise<ParsedExpense> {
-  const base64 = await blobToBase64(imageBlob);
-  const prompt = `Extract the expense details from this receipt image and return ONLY valid JSON:
+  const base64 = await blobToBase64(fileBlob);
+  const mimeType =
+    fileBlob.type ||
+    ((fileBlob as File).name?.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
+  const prompt = `Extract the expense / receipt / hotel folio / invoice details from this ${
+    mimeType === 'application/pdf' ? 'PDF document' : 'receipt image'
+  } and return ONLY valid JSON:
 {
-  "vendor": string,
-  "date": "YYYY-MM-DD" (optional),
-  "amount": number (final grand total paid, positive number),
-  "tax": number (optional),
+  "vendor": string (merchant, hotel property, rental car agency, or airline name),
+  "date": "YYYY-MM-DD" (optional, checkout/invoice/transaction date),
+  "amount": number (final grand total charged/paid including taxes & fees, positive number),
+  "tax": number (optional, total taxes if shown),
   "currency": "USD",
   "category": "airfare" | "lodging" | "rental_car" | "meals" | "fuel_parking" | "ground_transport" | "supplies" | "other",
   "entryType": "charge" | "refund" | "travel_credit" | "change_fee" | "cancellation_fee",
-  "siteHint": string (optional, only if receipt location/text clearly matches one of: ${siteNames.join(', ') || 'none'}),
-  "notes": string (short description of items)
+  "siteHint": string (optional, only if location/text clearly matches one of: ${siteNames.join(', ') || 'none'}),
+  "notes": string (short description of stay, rental, or items)
 }`;
 
   const json = await callGeminiJson(
@@ -217,7 +248,7 @@ export async function parseReceiptImageWithGemini(
       { text: prompt },
       {
         inlineData: {
-          mimeType: imageBlob.type || 'image/jpeg',
+          mimeType,
           data: base64,
         },
       },
