@@ -56,6 +56,13 @@ export interface BookingRevision {
   previousState?: BookingSnapshot;
 }
 
+export interface ProjectChecklistItem {
+  id: string;
+  text: string;
+  completed: boolean;
+  completedAt?: string;
+}
+
 export interface SiteTrip {
   id: string;
   siteName: string;
@@ -67,6 +74,7 @@ export interface SiteTrip {
   endDate: string; // YYYY-MM-DD
   status: TripStatus;
   notes: string;
+  checklist?: ProjectChecklistItem[];
   isDemo?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -151,10 +159,20 @@ export type ExpenseCategory =
   | 'meals'
   | 'fuel_parking'
   | 'ground_transport'
+  | 'mileage'
+  | 'per_diem'
   | 'supplies'
   | 'other';
 
-export type ExpenseInputMethod = 'text' | 'image' | 'voice' | 'email_sync' | 'keep_note';
+export type PaymentSource = 'company_card' | 'personal_reimbursable' | 'client_direct';
+
+export type ExpenseInputMethod =
+  | 'text'
+  | 'image'
+  | 'voice'
+  | 'email_sync'
+  | 'keep_note'
+  | 'csv_import';
 export type ExpenseReviewStatus = 'confirmed' | 'needs_review';
 
 export interface Expense {
@@ -168,6 +186,13 @@ export interface Expense {
   amount: number; // Always positive; signed impact derived from entryType
   tax?: number;
   currency: string;
+  paymentSource?: PaymentSource;
+  billable?: boolean;
+  markupPercent?: number;
+  mileageMiles?: number;
+  mileageRate?: number;
+  perDiemDays?: number;
+  perDiemRate?: number;
   inputMethod: ExpenseInputMethod;
   reviewStatus: ExpenseReviewStatus;
   reviewReason?: string;
@@ -222,15 +247,20 @@ export interface AppSettings {
   id: 'default';
   googleClientId: string;
   googleLoginHint?: string;
+  microsoftClientId?: string;
+  microsoftTenantId?: string;
   geminiApiKey: string;
   geminiModel: string;
   defaultCurrency: string;
+  defaultMileageRate?: number;
+  defaultPerDiemRate?: number;
   autoSyncGmailOnOpen: boolean;
   autoSyncDrive: boolean;
   autoSyncCalendar: boolean;
   calendarId?: string;
   calendarName: string;
   lastGmailSyncAt?: string;
+  lastOutlookSyncAt?: string;
   lastDriveSyncAt?: string;
   driveFolderId?: string;
 }
@@ -270,6 +300,8 @@ export const ParsedBookingEventSchema = z.object({
         'meals',
         'fuel_parking',
         'ground_transport',
+        'mileage',
+        'per_diem',
         'supplies',
         'other',
       ]),
@@ -321,6 +353,8 @@ export const ParsedExpenseSchema = z.object({
     'meals',
     'fuel_parking',
     'ground_transport',
+    'mileage',
+    'per_diem',
     'supplies',
     'other',
   ]),
@@ -342,8 +376,16 @@ export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
   meals: 'Meals',
   fuel_parking: 'Fuel & Parking',
   ground_transport: 'Ground Transport',
+  mileage: 'Mileage',
+  per_diem: 'Per-Diem',
   supplies: 'Site Supplies',
   other: 'Other',
+};
+
+export const PAYMENT_SOURCE_LABELS: Record<PaymentSource, string> = {
+  company_card: 'Company Card',
+  personal_reimbursable: 'Personal (Reimbursable)',
+  client_direct: 'Client Direct',
 };
 
 export const ENTRY_TYPE_LABELS: Record<ExpenseEntryType, string> = {
@@ -366,12 +408,30 @@ export function signedExpenseAmount(expense: Pick<Expense, 'entryType' | 'amount
   return Math.abs(expense.amount);
 }
 
+/**
+ * Client-billable amount including optional markup % (0 if not marked billable).
+ */
+export function clientBillableAmount(
+  expense: Pick<Expense, 'entryType' | 'amount' | 'billable' | 'markupPercent'>,
+): number {
+  if (!expense.billable) return 0;
+  const base = signedExpenseAmount(expense);
+  const markup =
+    expense.markupPercent && Number.isFinite(expense.markupPercent)
+      ? 1 + expense.markupPercent / 100
+      : 1;
+  return roundMoney(base * markup);
+}
+
 export interface SiteFinancialSummary {
   grossCharges: number;
   fees: number;
   refunds: number;
   travelCredits: number;
   netJobTotal: number;
+  reimbursableTotal: number;
+  companyCardTotal: number;
+  clientBillableTotal: number;
   pendingReviewCount: number;
   byCategory: Record<ExpenseCategory, number>;
 }
@@ -385,6 +445,8 @@ export function computeSiteFinancials(expenses: Expense[]): SiteFinancialSummary
     meals: 0,
     fuel_parking: 0,
     ground_transport: 0,
+    mileage: 0,
+    per_diem: 0,
     supplies: 0,
     other: 0,
   };
@@ -393,12 +455,24 @@ export function computeSiteFinancials(expenses: Expense[]): SiteFinancialSummary
   let fees = 0;
   let refunds = 0;
   let travelCredits = 0;
+  let reimbursableTotal = 0;
+  let companyCardTotal = 0;
+  let clientBillableTotal = 0;
   let pendingReviewCount = 0;
 
   for (const e of active) {
     if (e.reviewStatus === 'needs_review') pendingReviewCount++;
     const signed = signedExpenseAmount(e);
     byCategory[e.category] = roundMoney((byCategory[e.category] ?? 0) + signed);
+
+    if (e.paymentSource === 'personal_reimbursable') {
+      reimbursableTotal += signed;
+    } else if (!e.paymentSource || e.paymentSource === 'company_card') {
+      companyCardTotal += signed;
+    }
+    if (e.billable) {
+      clientBillableTotal += clientBillableAmount(e);
+    }
 
     switch (e.entryType) {
       case 'charge':
@@ -423,6 +497,9 @@ export function computeSiteFinancials(expenses: Expense[]): SiteFinancialSummary
     refunds: roundMoney(refunds),
     travelCredits: roundMoney(travelCredits),
     netJobTotal: roundMoney(grossCharges + fees - refunds - travelCredits),
+    reimbursableTotal: roundMoney(reimbursableTotal),
+    companyCardTotal: roundMoney(companyCardTotal),
+    clientBillableTotal: roundMoney(clientBillableTotal),
     pendingReviewCount,
     byCategory,
   };

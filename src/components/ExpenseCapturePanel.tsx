@@ -1,6 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  CalendarDays,
   Camera,
+  Car,
   Check,
   Loader2,
   Mic,
@@ -14,6 +16,7 @@ import { createId, db, getSettings, nowIso, saveDocumentWithBlob } from '../db/d
 import { parseExpenseHybrid, parseKeepNoteHybrid } from '../services/parsers/hybridParser';
 import {
   EXPENSE_CATEGORY_LABELS,
+  PAYMENT_SOURCE_LABELS,
   roundMoney,
   UNCLASSIFIED_SITE_ID,
   type Expense,
@@ -21,6 +24,7 @@ import {
   type ExpenseEntryType,
   type ExpenseInputMethod,
   type ParsedExpense,
+  type PaymentSource,
   type SiteTrip,
 } from '../types/models';
 
@@ -28,6 +32,8 @@ interface ExpenseCapturePanelProps {
   siteTripId: string;
   siteNames: string[];
   sites?: SiteTrip[];
+  projectStartDate?: string;
+  projectEndDate?: string;
   title?: string;
 }
 
@@ -45,9 +51,11 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
   siteTripId,
   siteNames,
   sites,
-  title = 'Log Job Expense',
+  projectStartDate,
+  projectEndDate,
+  title = 'Log Project Cost',
 }) => {
-  const [mode, setMode] = useState<'text' | 'image' | 'voice' | 'keep'>('text');
+  const [mode, setMode] = useState<'text' | 'image' | 'voice' | 'keep' | 'mileage' | 'per_diem'>('text');
   const [quickText, setQuickText] = useState('');
   const [keepText, setKeepText] = useState('');
   const [keepParsedItems, setKeepParsedItems] = useState<ParsedExpense[]>([]);
@@ -56,6 +64,20 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const keepFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Mileage & Per-Diem calculator state
+  const [milesInput, setMilesInput] = useState('');
+  const [mileageRate, setMileageRate] = useState('0.70');
+  const [mileageRoute, setMileageRoute] = useState('');
+  const defaultProjectDays = (() => {
+    if (!projectStartDate || !projectEndDate) return 1;
+    const diff = Math.round(
+      (new Date(projectEndDate).getTime() - new Date(projectStartDate).getTime()) / 86_400_000,
+    );
+    return Number.isFinite(diff) && diff >= 0 ? Math.min(365, diff + 1) : 1;
+  })();
+  const [perDiemDays, setPerDiemDays] = useState(String(defaultProjectDays));
+  const [perDiemRate, setPerDiemRate] = useState('79');
 
   // Voice recording state
   const [recording, setRecording] = useState(false);
@@ -71,12 +93,32 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [category, setCategory] = useState<ExpenseCategory>('meals');
   const [entryType, setEntryType] = useState<ExpenseEntryType>('charge');
+  const [paymentSource, setPaymentSource] = useState<PaymentSource>('company_card');
+  const [billable, setBillable] = useState(false);
+  const [markupPercent, setMarkupPercent] = useState('');
+  const [mileageMeta, setMileageMeta] = useState<{ miles: number; rate: number } | undefined>(
+    undefined,
+  );
+  const [perDiemMeta, setPerDiemMeta] = useState<{ days: number; rate: number } | undefined>(
+    undefined,
+  );
   const [notes, setNotes] = useState('');
   const [inputMethod, setInputMethod] = useState<ExpenseInputMethod>('text');
   const [receiptDocumentId, setReceiptDocumentId] = useState<string | undefined>(undefined);
   const [receiptPreviewName, setReceiptPreviewName] = useState<string | undefined>(undefined);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    void getSettings().then((s) => {
+      if (s.defaultMileageRate) setMileageRate(String(s.defaultMileageRate));
+      if (s.defaultPerDiemRate) setPerDiemRate(String(s.defaultPerDiemRate));
+    });
+  }, []);
+
+  useEffect(() => {
+    setPerDiemDays(String(defaultProjectDays));
+  }, [defaultProjectDays]);
 
   const applyParsed = (
     parsed: {
@@ -323,6 +365,8 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
       return;
     }
     const parsedTax = tax.trim() ? Number.parseFloat(tax) : undefined;
+    const parsedMarkup =
+      billable && markupPercent.trim() ? Number.parseFloat(markupPercent) : undefined;
     const ts = nowIso();
     const isUnclassified = siteTripId === UNCLASSIFIED_SITE_ID;
     const record: Expense = {
@@ -335,9 +379,19 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
       amount: roundMoney(amt),
       tax: parsedTax && Number.isFinite(parsedTax) ? roundMoney(parsedTax) : undefined,
       currency: 'USD',
+      paymentSource,
+      billable: billable || undefined,
+      markupPercent:
+        parsedMarkup !== undefined && Number.isFinite(parsedMarkup) && parsedMarkup >= 0
+          ? parsedMarkup
+          : undefined,
+      mileageMiles: mileageMeta?.miles,
+      mileageRate: mileageMeta?.rate,
+      perDiemDays: perDiemMeta?.days,
+      perDiemRate: perDiemMeta?.rate,
       inputMethod,
       reviewStatus: isUnclassified ? 'needs_review' : 'confirmed',
-      reviewReason: isUnclassified ? 'Unclassified receipt — sort into a Work Site.' : undefined,
+      reviewReason: isUnclassified ? 'Unclassified receipt — sort into a Project.' : undefined,
       receiptDocumentId,
       notes: notes.trim() || undefined,
       createdAt: ts,
@@ -352,11 +406,60 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
     setQuickText('');
     setKeepText('');
     setLiveTranscript('');
+    setMilesInput('');
+    setMileageRoute('');
+    setMileageMeta(undefined);
+    setPerDiemMeta(undefined);
     setReceiptDocumentId(undefined);
     setReceiptPreviewName(undefined);
     setStatusMsg(
-      isUnclassified ? 'Saved to Unclassified Receipts.' : 'Expense saved to site ledger.',
+      isUnclassified ? 'Saved to Receipts Inbox.' : 'Cost saved to project ledger.',
     );
+    setErrorMsg(null);
+  };
+
+  const applyMileageDraft = () => {
+    const miles = Number.parseFloat(milesInput);
+    const rate = Number.parseFloat(mileageRate);
+    if (!Number.isFinite(miles) || miles <= 0 || !Number.isFinite(rate) || rate <= 0) {
+      setErrorMsg('Enter valid miles and rate per mile.');
+      return;
+    }
+    const total = roundMoney(miles * rate);
+    setVendor(mileageRoute.trim() ? `Mileage: ${mileageRoute.trim()}` : `Personal Vehicle Mileage`);
+    setAmount(total.toFixed(2));
+    setCategory('mileage');
+    setEntryType('charge');
+    setPaymentSource('personal_reimbursable');
+    setMileageMeta({ miles, rate });
+    setPerDiemMeta(undefined);
+    setNotes(`${miles} mi @ $${rate.toFixed(2)}/mi${mileageRoute.trim() ? ` (${mileageRoute.trim()})` : ''}`);
+    setStatusMsg(`Calculated ${miles} mi × $${rate.toFixed(2)}/mi = $${total.toFixed(2)} — review & click Save.`);
+    setErrorMsg(null);
+  };
+
+  const applyPerDiemDraft = () => {
+    const days = Number.parseFloat(perDiemDays);
+    const rate = Number.parseFloat(perDiemRate);
+    if (!Number.isFinite(days) || days <= 0 || !Number.isFinite(rate) || rate <= 0) {
+      setErrorMsg('Enter valid days and daily per-diem rate.');
+      return;
+    }
+    const total = roundMoney(days * rate);
+    setVendor(`Per-Diem Allowance (${days} ${days === 1 ? 'day' : 'days'})`);
+    setAmount(total.toFixed(2));
+    setCategory('per_diem');
+    setEntryType('charge');
+    setPaymentSource('personal_reimbursable');
+    setPerDiemMeta({ days, rate });
+    setMileageMeta(undefined);
+    if (projectStartDate) setDate(projectStartDate);
+    setNotes(
+      `${days} day(s) @ $${rate.toFixed(2)}/day${
+        projectStartDate && projectEndDate ? ` (${projectStartDate} → ${projectEndDate})` : ''
+      }`,
+    );
+    setStatusMsg(`Calculated ${days} day(s) × $${rate.toFixed(2)}/day = $${total.toFixed(2)} — review & click Save.`);
     setErrorMsg(null);
   };
 
@@ -370,6 +473,8 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
               ['text', 'Text', Type],
               ['image', 'Photo / PDF', Camera],
               ['voice', 'Voice', Mic],
+              ['mileage', 'Mileage', Car],
+              ['per_diem', 'Per-Diem', CalendarDays],
               ['keep', 'Keep Note', StickyNote],
             ] as const
           ).map(([id, label, Icon]) => (
@@ -588,6 +693,98 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
         </div>
       )}
 
+      {mode === 'mileage' && (
+        <div className="mb-4 grid grid-cols-1 gap-2.5 rounded-xl border border-sky-500/25 bg-sky-500/5 p-3.5 sm:grid-cols-6">
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">
+              Route / Description
+            </label>
+            <input
+              value={mileageRoute}
+              onChange={(e) => setMileageRoute(e.target.value)}
+              placeholder="Home -> Midland Substation (round trip)"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">Miles</label>
+            <input
+              type="number"
+              step="0.1"
+              min="0"
+              value={milesInput}
+              onChange={(e) => setMilesInput(e.target.value)}
+              placeholder="142"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">
+              Rate ($/mi)
+            </label>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={mileageRate}
+              onChange={(e) => setMileageRate(e.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <div className="flex items-end sm:col-span-2">
+            <button
+              type="button"
+              onClick={applyMileageDraft}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+            >
+              <Car className="h-3.5 w-3.5" />
+              Fill Mileage Cost
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === 'per_diem' && (
+        <div className="mb-4 grid grid-cols-1 gap-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3.5 sm:grid-cols-6">
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">
+              Project Days (incl. travel)
+            </label>
+            <input
+              type="number"
+              step="0.5"
+              min="0.5"
+              value={perDiemDays}
+              onChange={(e) => setPerDiemDays(e.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">
+              Daily Per-Diem Rate ($)
+            </label>
+            <input
+              type="number"
+              step="0.5"
+              min="0"
+              value={perDiemRate}
+              onChange={(e) => setPerDiemRate(e.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <div className="flex items-end sm:col-span-2">
+            <button
+              type="button"
+              onClick={applyPerDiemDraft}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+            >
+              <CalendarDays className="h-3.5 w-3.5" />
+              Fill Per-Diem
+            </button>
+          </div>
+        </div>
+      )}
+
       {statusMsg && <p className="mb-3 text-xs text-sky-300">{statusMsg}</p>}
       {errorMsg && <p className="mb-3 text-xs text-rose-400">{errorMsg}</p>}
 
@@ -653,6 +850,48 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
             <option value="change_fee">Change Fee (+)</option>
             <option value="cancellation_fee">Cancel Fee (+)</option>
           </select>
+        </div>
+
+        {/* Payment Source + Billable / Markup row */}
+        <div className="sm:col-span-2">
+          <label className="mb-1 block text-[11px] font-medium text-slate-400">Payment Source</label>
+          <select
+            value={paymentSource}
+            onChange={(e) => setPaymentSource(e.target.value as PaymentSource)}
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+          >
+            {(Object.keys(PAYMENT_SOURCE_LABELS) as PaymentSource[]).map((ps) => (
+              <option key={ps} value={ps}>
+                {PAYMENT_SOURCE_LABELS[ps]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex items-end pb-1 sm:col-span-2">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={billable}
+              onChange={(e) => setBillable(e.target.checked)}
+              className="rounded border-slate-700 bg-slate-950"
+            />
+            Billable to Client
+          </label>
+        </div>
+        <div className="sm:col-span-2">
+          <label className="mb-1 block text-[11px] font-medium text-slate-400">
+            Client Markup % (optional)
+          </label>
+          <input
+            type="number"
+            step="0.5"
+            min="0"
+            disabled={!billable}
+            value={markupPercent}
+            onChange={(e) => setMarkupPercent(e.target.value)}
+            placeholder={billable ? 'e.g. 10' : 'Enable Billable'}
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white focus:border-sky-500 focus:outline-none disabled:opacity-40"
+          />
         </div>
 
         <div className="sm:col-span-4">

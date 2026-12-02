@@ -17,6 +17,7 @@
     "dexie-react-hooks": "^4.2.0",
     "exceljs": "^4.4.0",
     "lucide-react": "^0.511.0",
+    "pdf-lib": "^1.17.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "zod": "^3.24.4"

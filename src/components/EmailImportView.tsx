@@ -12,11 +12,16 @@ import {
 import { db, getSettings, nowIso } from '../db/database';
 import {
   GmailProvider,
+  OutlookProvider,
   runEmailSyncAndReconcile,
   type GmailLookbackDays,
 } from '../services/email/emailProvider';
 import { syncBookingToGoogleCalendar } from '../services/google/calendarSync';
 import { getGoogleSessionInfo, subscribeGoogleAuth } from '../services/google/googleAuth';
+import {
+  getMicrosoftSessionInfo,
+  subscribeMicrosoftAuth,
+} from '../services/microsoft/microsoftAuth';
 import { parseEmailHybrid } from '../services/parsers/hybridParser';
 import { reconcileParsedBookingEvent } from '../services/reconciler';
 import { runAutomatedSync } from '../services/sync/autoSync';
@@ -46,11 +51,19 @@ export const EmailImportView: React.FC<EmailImportViewProps> = ({
   const [parsingPaste, setParsingPaste] = useState(false);
 
   const [googleSession, setGoogleSession] = useState(getGoogleSessionInfo());
+  const [msSession, setMsSession] = useState(getMicrosoftSessionInfo());
 
   useEffect(() => {
-    return subscribeGoogleAuth(() => {
+    const unsubG = subscribeGoogleAuth(() => {
       setGoogleSession(getGoogleSessionInfo());
     });
+    const unsubMs = subscribeMicrosoftAuth(() => {
+      setMsSession(getMicrosoftSessionInfo());
+    });
+    return () => {
+      unsubG();
+      unsubMs();
+    };
   }, []);
 
   const processedEmails =
@@ -58,12 +71,16 @@ export const EmailImportView: React.FC<EmailImportViewProps> = ({
       db.processedEmails.orderBy('processedAt').reverse().limit(30).toArray(),
     ) ?? [];
 
-  const handleGmailSync = async (forceReprocess = false, queryOverride?: string) => {
+  const handleProviderSync = async (
+    providerKind: 'gmail' | 'outlook',
+    forceReprocess = false,
+    queryOverride?: string,
+  ) => {
     setSyncing(true);
     setSyncError(null);
     setSyncMessage(null);
     try {
-      const provider = new GmailProvider();
+      const provider = providerKind === 'outlook' ? new OutlookProvider() : new GmailProvider();
       const summary = await runEmailSyncAndReconcile(provider, {
         forceReprocess,
         lookbackDays,
@@ -86,18 +103,21 @@ export const EmailImportView: React.FC<EmailImportViewProps> = ({
       }
 
       setSyncMessage(
-        `Scanned ${summary.scanned} message(s)${
+        `${provider.displayName} scanned ${summary.scanned} message(s)${
           summary.skippedAlreadyProcessed > 0
             ? ` (${summary.skippedAlreadyProcessed} already processed)`
             : ''
         }: ${summary.expensesLogged} receipt/folio cost(s) logged, ${summary.created} new travel booking(s), ${summary.modified} updated, ${summary.cancelled} cancelled.`,
       );
     } catch (err) {
-      setSyncError(err instanceof Error ? err.message : 'Gmail sync failed');
+      setSyncError(err instanceof Error ? err.message : `${providerKind} sync failed`);
     } finally {
       setSyncing(false);
     }
   };
+
+  const handleGmailSync = (forceReprocess = false, queryOverride?: string) =>
+    handleProviderSync('gmail', forceReprocess, queryOverride);
 
   const handlePasteImport = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -286,6 +306,60 @@ export const EmailImportView: React.FC<EmailImportViewProps> = ({
             {syncError}
           </div>
         )}
+      </div>
+
+      {/* Work Outlook / Microsoft 365 Sync Card */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="rounded-xl bg-sky-500/15 p-2.5 text-sky-400">
+              <Mail className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-white">
+                Work Outlook / Microsoft 365 Sync
+              </h2>
+              <p className="text-xs text-slate-400">
+                {msSession.connected
+                  ? `Connected as ${msSession.email || 'Microsoft 365 Account'}`
+                  : 'Connect your Work Outlook account in Settings to scan corporate receipts & PDF folios.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!msSession.connected ? (
+              <button
+                onClick={onNavigateSettings}
+                className="rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              >
+                Setup Outlook in Settings
+              </button>
+            ) : (
+              <>
+                <button
+                  disabled={syncing}
+                  onClick={() => void handleProviderSync('outlook', false)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                >
+                  {syncing ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-4 w-4" />
+                  )}
+                  Sync Work Outlook
+                </button>
+                <button
+                  disabled={syncing}
+                  onClick={() => void handleProviderSync('outlook', true)}
+                  className="rounded-xl border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                >
+                  Force Re-Check
+                </button>
+              </>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Manual Paste / Forward Importer (Works Offline Too!) */}

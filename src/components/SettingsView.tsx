@@ -20,6 +20,12 @@ import {
   signOutGoogle,
   subscribeGoogleAuth,
 } from '../services/google/googleAuth';
+import {
+  connectMicrosoftAccount,
+  getMicrosoftSessionInfo,
+  signOutMicrosoft,
+  subscribeMicrosoftAuth,
+} from '../services/microsoft/microsoftAuth';
 import { testGeminiApiKey } from '../services/parsers/geminiParser';
 import { loadSampleWorkTravelData, removeDemoSites } from '../services/seedDemoData';
 import { runAutomatedSync } from '../services/sync/autoSync';
@@ -35,6 +41,7 @@ import type { AppSettings } from '../types/models';
 export const SettingsView: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [googleSession, setGoogleSession] = useState(getGoogleSessionInfo());
+  const [msSession, setMsSession] = useState(getMicrosoftSessionInfo());
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -51,10 +58,41 @@ export const SettingsView: React.FC = () => {
 
   useEffect(() => {
     void getSettings().then(setSettings);
-    return subscribeGoogleAuth(() => {
+    const unsubG = subscribeGoogleAuth(() => {
       setGoogleSession(getGoogleSessionInfo());
     });
+    const unsubMs = subscribeMicrosoftAuth(() => {
+      setMsSession(getMicrosoftSessionInfo());
+    });
+    return () => {
+      unsubG();
+      unsubMs();
+    };
   }, []);
+
+  const handleConnectMicrosoft = async () => {
+    setBusy('microsoft');
+    setError(null);
+    setMessage(null);
+    try {
+      await saveSettings({
+        microsoftClientId: settings.microsoftClientId?.trim() || '',
+        microsoftTenantId: settings.microsoftTenantId?.trim() || 'common',
+      });
+      const res = await connectMicrosoftAccount(
+        settings.microsoftClientId || '',
+        settings.microsoftTenantId || 'common',
+      );
+      setMsSession(getMicrosoftSessionInfo());
+      setMessage(
+        `Connected Work Outlook (${res.email || 'Microsoft 365'}) with automatic refresh token.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Microsoft sign-in failed');
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const persist = async (patch: Partial<AppSettings>) => {
     const updated = await saveSettings(patch);
@@ -344,6 +382,149 @@ export const SettingsView: React.FC = () => {
             </button>
           </div>
         )}
+      </section>
+
+      {/* 1b. Work Outlook / Microsoft 365 */}
+      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Mail className="h-5 w-5 text-sky-400" />
+            <div>
+              <h2 className="text-sm font-semibold text-white">
+                Work Outlook / Microsoft 365 (Mail.Read via PKCE)
+              </h2>
+              <p className="text-xs text-slate-400">
+                Scan corporate Outlook/Exchange inboxes &amp; PDF folios with SPA refresh tokens (no backend or client secret required).
+              </p>
+            </div>
+          </div>
+          {msSession.connected && (
+            <button
+              onClick={() => {
+                signOutMicrosoft();
+                setMsSession(getMicrosoftSessionInfo());
+                setMessage('Disconnected Work Outlook session.');
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-xs font-medium text-slate-400">
+              Microsoft Entra (Azure) SPA Application Client ID
+            </label>
+            <input
+              value={settings.microsoftClientId ?? ''}
+              onChange={(e) => setSettings({ ...settings, microsoftClientId: e.target.value })}
+              placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-400">
+              Tenant ID (default: common)
+            </label>
+            <input
+              value={settings.microsoftTenantId ?? 'common'}
+              onChange={(e) => setSettings({ ...settings, microsoftTenantId: e.target.value })}
+              placeholder="common"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[11px] text-slate-400">
+            Redirect URI (SPA):{' '}
+            <code className="rounded bg-slate-950 px-1.5 py-0.5 text-sky-300">
+              {typeof window !== 'undefined'
+                ? `${window.location.origin}${window.location.pathname}`
+                : 'http://localhost:4747/'}
+            </code>
+          </div>
+          <button
+            disabled={busy === 'microsoft'}
+            onClick={() => void handleConnectMicrosoft()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+          >
+            {busy === 'microsoft' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+            {msSession.connected ? 'Reconnect Outlook' : 'Connect Work Outlook'}
+          </button>
+        </div>
+
+        {msSession.connected && (
+          <p className="text-xs text-emerald-400">
+            Connected: {msSession.email || 'Microsoft 365'}
+            {msSession.hasRefreshToken ? ' • Auto-refresh enabled ✓' : ''}
+          </p>
+        )}
+      </section>
+
+      {/* 1c. Default Mileage & Per-Diem Rates */}
+      <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+        <div>
+          <h2 className="text-sm font-semibold text-white">Default Mileage &amp; Per-Diem Rates</h2>
+          <p className="text-xs text-slate-400">
+            Pre-filled automatically when logging Mileage or Per-Diem inside any project.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-400">
+              IRS / Mileage Rate ($/mile)
+            </label>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={settings.defaultMileageRate ?? 0.7}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  defaultMileageRate: Number.parseFloat(e.target.value) || 0,
+                })
+              }
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-400">
+              Daily Per-Diem Rate ($/day)
+            </label>
+            <input
+              type="number"
+              step="1"
+              min="0"
+              value={settings.defaultPerDiemRate ?? 79}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  defaultPerDiemRate: Number.parseFloat(e.target.value) || 0,
+                })
+              }
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <div className="flex items-end">
+            <button
+              type="button"
+              onClick={() =>
+                void persist({
+                  defaultMileageRate: settings.defaultMileageRate ?? 0.7,
+                  defaultPerDiemRate: settings.defaultPerDiemRate ?? 79,
+                })
+              }
+              className="w-full rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-500"
+            >
+              Save Rates
+            </button>
+          </div>
+        </div>
       </section>
 
       {/* 2. Gemini Hybrid AI Parser */}

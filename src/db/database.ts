@@ -13,9 +13,13 @@ import type {
 export const DEFAULT_SETTINGS: AppSettings = {
   id: 'default',
   googleClientId: '',
+  microsoftClientId: '',
+  microsoftTenantId: 'common',
   geminiApiKey: '',
   geminiModel: 'gemini-3.8-flash',
   defaultCurrency: 'USD',
+  defaultMileageRate: 0.7,
+  defaultPerDiemRate: 79,
   autoSyncGmailOnOpen: true,
   autoSyncDrive: true,
   autoSyncCalendar: true,

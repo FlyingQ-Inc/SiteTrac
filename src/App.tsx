@@ -27,6 +27,7 @@ import { SiteDetailView } from './components/SiteDetailView';
 import { SiteModal } from './components/SiteModal';
 import { SiteTracLogo } from './components/SiteTracLogo';
 import { getGoogleSessionInfo, subscribeGoogleAuth } from './services/google/googleAuth';
+import { completeMicrosoftRedirectIfPresent } from './services/microsoft/microsoftAuth';
 import { isDemoSite, loadSampleWorkTravelData, removeDemoSites } from './services/seedDemoData';
 import {
   getAutoSyncState,
@@ -67,6 +68,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     applyThemeToDom(theme);
+    void completeMicrosoftRedirectIfPresent().catch(() => {});
     return subscribeTheme(setThemeState);
   }, []);
 

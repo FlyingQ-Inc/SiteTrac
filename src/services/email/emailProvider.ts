@@ -4,6 +4,7 @@ import type { RawEmailAttachment, RawEmailInput } from '../parsers/deterministic
 import { parseEmailHybrid } from '../parsers/hybridParser';
 import { normalizeCode, reconcileParsedBookingEvent, type ReconcileResult } from '../reconciler';
 import { getGoogleAccessToken } from '../google/googleAuth';
+import { getMicrosoftAccessToken } from '../microsoft/microsoftAuth';
 
 export type GmailLookbackDays = 60 | 180 | 365 | 'all';
 
@@ -362,20 +363,181 @@ export class GmailProvider implements EmailProvider {
   }
 }
 
+const GRAPH_API = 'https://graph.microsoft.com/v1.0/me';
+
+interface GraphMessage {
+  id: string;
+  subject?: string;
+  receivedDateTime?: string;
+  from?: { emailAddress?: { name?: string; address?: string } };
+  body?: { contentType?: string; content?: string };
+  bodyPreview?: string;
+  hasAttachments?: boolean;
+}
+
+interface GraphAttachment {
+  '@odata.type'?: string;
+  name?: string;
+  contentType?: string;
+  size?: number;
+  contentBytes?: string;
+}
+
+function decodeBase64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
 /**
- * Future Microsoft Outlook (Microsoft Graph Mail.Read) provider stub.
- * Implements the exact same EmailProvider interface with zero changes to parser/reconciler.
+ * Work Outlook / Microsoft 365 provider via Microsoft Graph `Mail.Read`.
+ * Fetches messages, PDF folios, and receipt image attachments using the exact same
+ * parser & reconciliation pipeline as GmailProvider.
  */
 export class OutlookProvider implements EmailProvider {
   readonly id = 'outlook' as const;
-  readonly displayName = 'Work Outlook (Coming Soon)';
+  readonly displayName = 'Work Outlook (Microsoft 365)';
 
   async isConfigured(): Promise<boolean> {
-    return false;
+    return Boolean(await getMicrosoftAccessToken());
   }
 
-  async fetchCandidateMessages(): Promise<RawEmailInput[]> {
-    throw new Error('Outlook Microsoft Graph sync is planned for a future update.');
+  private async fetchAttachments(
+    token: string,
+    messageId: string,
+  ): Promise<RawEmailAttachment[]> {
+    try {
+      const res = await fetch(
+        `${GRAPH_API}/messages/${encodeURIComponent(messageId)}/attachments?$top=10`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      if (!res.ok) return [];
+      const data = (await res.json()) as { value?: GraphAttachment[] };
+      const out: RawEmailAttachment[] = [];
+      for (const att of data.value ?? []) {
+        if (!att.contentBytes || !att.name) continue;
+        const mime = normalizeAttachmentMime(att.name, att.contentType);
+        if (!isReceiptOrFolioAttachment(att.name, mime, att.size)) continue;
+        const bytes = decodeBase64ToBytes(att.contentBytes);
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        out.push({
+          filename: att.name,
+          mimeType: mime,
+          size: att.size ?? bytes.byteLength,
+          blob: new Blob([copy.buffer], { type: mime }),
+        });
+        if (out.length >= 3) break;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  async fetchCandidateMessages(options: {
+    sinceIso?: string;
+    activeConfirmationCodes: string[];
+    maxResults?: number;
+    lookbackDays?: GmailLookbackDays;
+    customQuery?: string;
+  }): Promise<RawEmailInput[]> {
+    const token = await getMicrosoftAccessToken();
+    if (!token) {
+      throw new Error('Connect your Work Outlook (Microsoft 365) account in Settings to sync Outlook.');
+    }
+
+    const lookback = options.lookbackDays ?? 180;
+    const top = Math.min(100, options.maxResults ?? 60);
+    const msgMap = new Map<string, GraphMessage>();
+    const select = 'id,subject,from,receivedDateTime,body,bodyPreview,hasAttachments';
+
+    const runList = async (url: string, extraHeaders: Record<string, string> = {}) => {
+      const res = await fetch(url, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...extraHeaders,
+        },
+      });
+      if (!res.ok) {
+        const err = await res.text().catch(() => '');
+        throw new Error(`Microsoft Graph mail search failed (${res.status}): ${err.slice(0, 160)}`);
+      }
+      const data = (await res.json()) as { value?: GraphMessage[] };
+      for (const m of data.value ?? []) {
+        msgMap.set(m.id, m);
+      }
+    };
+
+    if (options.customQuery?.trim()) {
+      const searchVal = `"${options.customQuery.trim().replace(/"/g, '')}"`;
+      await runList(
+        `${GRAPH_API}/messages?$select=${select}&$top=${top}&$search=${encodeURIComponent(searchVal)}`,
+        { ConsistencyLevel: 'eventual' },
+      );
+    } else {
+      const filterParts: string[] = [];
+      if (lookback !== 'all') {
+        const cutoff = new Date(Date.now() - lookback * 86_400_000).toISOString();
+        filterParts.push(`receivedDateTime ge ${cutoff}`);
+      }
+      const filterParam =
+        filterParts.length > 0 ? `&$filter=${encodeURIComponent(filterParts.join(' and '))}` : '';
+
+      // 1. Recent messages within lookback window
+      await runList(
+        `${GRAPH_API}/messages?$select=${select}&$top=${top}&$orderby=receivedDateTime desc${filterParam}`,
+      );
+
+      // 2. Messages with attachments within lookback window (catches PDF folios & receipts!)
+      const attFilter = [...filterParts, 'hasAttachments eq true'].join(' and ');
+      await runList(
+        `${GRAPH_API}/messages?$select=${select}&$top=${top}&$orderby=receivedDateTime desc&$filter=${encodeURIComponent(attFilter)}`,
+      ).catch(() => {});
+
+      // 3. Targeted search for active confirmation codes
+      const cleanCodes = options.activeConfirmationCodes
+        .map(normalizeCode)
+        .filter((c) => c.length >= 5 && !c.startsWith('MANUAL'))
+        .slice(0, 8);
+      if (cleanCodes.length > 0) {
+        const codeSearch = `"${cleanCodes.join(' OR ')}"`;
+        await runList(
+          `${GRAPH_API}/messages?$select=${select}&$top=25&$search=${encodeURIComponent(codeSearch)}`,
+          { ConsistencyLevel: 'eventual' },
+        ).catch(() => {});
+      }
+    }
+
+    const out: RawEmailInput[] = [];
+    for (const m of msgMap.values()) {
+      const isHtml = (m.body?.contentType ?? '').toLowerCase() === 'html';
+      const htmlBody = isHtml ? m.body?.content : undefined;
+      const textBody =
+        (isHtml ? stripHtml(m.body?.content || '') : m.body?.content || '').trim() ||
+        m.bodyPreview ||
+        '';
+      const fromName = m.from?.emailAddress?.name || '';
+      const fromAddr = m.from?.emailAddress?.address || 'unknown';
+      const from = fromName ? `${fromName} <${fromAddr}>` : fromAddr;
+      const attachments = m.hasAttachments ? await this.fetchAttachments(token, m.id) : [];
+
+      out.push({
+        id: `ms_${m.id}`,
+        subject: m.subject || '(No subject)',
+        from,
+        receivedAt: m.receivedDateTime || nowIso(),
+        textBody,
+        htmlBody,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      });
+    }
+
+    out.sort((a, b) => new Date(a.receivedAt).getTime() - new Date(b.receivedAt).getTime());
+    return out;
   }
 }
 
@@ -479,6 +641,8 @@ export async function runEmailSyncAndReconcile(
 
   if (provider.id === 'gmail') {
     await saveSettings({ lastGmailSyncAt: nowIso() }, database);
+  } else if (provider.id === 'outlook') {
+    await saveSettings({ lastOutlookSyncAt: nowIso() }, database);
   }
 
   return summary;

@@ -1,8 +1,10 @@
 import ExcelJS from 'exceljs';
 import {
+  clientBillableAmount,
   computeSiteFinancials,
   ENTRY_TYPE_LABELS,
   EXPENSE_CATEGORY_LABELS,
+  PAYMENT_SOURCE_LABELS,
   signedExpenseAmount,
   type Booking,
   type DocumentRecord,
@@ -49,10 +51,16 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
   summarySheet.mergeCells('A1:D1');
 
   summarySheet.addRow([]);
-  summarySheet.addRow(['Site Name', siteTrip.siteName, 'Job Code', siteTrip.jobCode || '—']);
+  summarySheet.addRow(['Project / Site Name', siteTrip.siteName, 'Job Code', siteTrip.jobCode || '—']);
+  summarySheet.addRow([
+    'Client / Customer',
+    siteTrip.clientName || '—',
+    'Budget (USD)',
+    siteTrip.budget ? `$${siteTrip.budget.toFixed(2)}` : '—',
+  ]);
   summarySheet.addRow(['Location', siteTrip.location || '—', 'Status', siteTrip.status.toUpperCase()]);
   summarySheet.addRow([
-    'Travel Dates',
+    'Project Dates',
     `${siteTrip.startDate} to ${siteTrip.endDate}`,
     'Pending Reviews',
     financials.pendingReviewCount,
@@ -64,6 +72,7 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
   styleHeaderRow(finHeader);
 
   const lastExpRow = Math.max(2, activeExpenses.length + 1);
+  const finFirstRow = summarySheet.rowCount + 1;
   const grossRow = summarySheet.addRow([
     'Gross Charges',
     { formula: `SUMIF('Itemized Expenses'!E2:E${lastExpRow},"Charge",'Itemized Expenses'!H2:H${lastExpRow})`, result: financials.grossCharges },
@@ -97,18 +106,48 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
     '',
     'Retained as unused credit for future travel',
   ]);
+  const finLastRow = summarySheet.rowCount;
   const netRow = summarySheet.addRow([
     'NET JOB TOTAL',
-    { formula: `SUM(B9:B12)`, result: financials.netJobTotal },
+    { formula: `SUM(B${finFirstRow}:B${finLastRow})`, result: financials.netJobTotal },
     '',
-    'Reconciled net cost for job',
+    'Reconciled net cost for project',
   ]);
 
-  for (const r of [grossRow, feeRow, refundRow, creditRow, netRow]) {
+  const reimbRow = summarySheet.addRow([
+    'Reimbursable (Personal Card)',
+    {
+      formula: `SUMIF('Itemized Expenses'!I2:I${lastExpRow},"Personal (Reimbursable)",'Itemized Expenses'!H2:H${lastExpRow})`,
+      result: financials.reimbursableTotal,
+    },
+    '',
+    'Out-of-pocket expenses owed to traveler/tech',
+  ]);
+  const compRow = summarySheet.addRow([
+    'Company Card Spend',
+    {
+      formula: `SUMIF('Itemized Expenses'!I2:I${lastExpRow},"Company Card",'Itemized Expenses'!H2:H${lastExpRow})`,
+      result: financials.companyCardTotal,
+    },
+    '',
+    'Paid directly on company card',
+  ]);
+  const billRow = summarySheet.addRow([
+    'Client Billable Total (incl. markup)',
+    {
+      formula: `SUM('Itemized Expenses'!L2:L${lastExpRow})`,
+      result: financials.clientBillableTotal,
+    },
+    '',
+    'Total marked billable to client (with markup %)',
+  ]);
+
+  for (const r of [grossRow, feeRow, refundRow, creditRow, netRow, reimbRow, compRow, billRow]) {
     r.getCell(2).numFmt = '$#,##0.00;($#,##0.00);"-"';
   }
   netRow.font = { bold: true, size: 12 };
   netRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0F2FE' } };
+  billRow.font = { bold: true };
 
   summarySheet.addRow([]);
   const catHeader = summarySheet.addRow(['Category Breakdown', 'Net Total (USD)', '', '']);
@@ -155,6 +194,10 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
     { header: 'Gross Amount', key: 'gross', width: 15 },
     { header: 'Tax', key: 'tax', width: 11 },
     { header: 'Net Impact', key: 'net', width: 15 },
+    { header: 'Payment Source', key: 'paymentSource', width: 24 },
+    { header: 'Billable', key: 'billable', width: 10 },
+    { header: 'Markup %', key: 'markup', width: 11 },
+    { header: 'Client Billable', key: 'clientBillable', width: 16 },
     { header: 'Review Status', key: 'review', width: 16 },
     { header: 'Receipt File', key: 'receipt', width: 24 },
     { header: 'Notes', key: 'notes', width: 34 },
@@ -163,6 +206,7 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
 
   for (const exp of activeExpenses) {
     const signed = signedExpenseAmount(exp);
+    const billableTotal = clientBillableAmount(exp);
     const row = expSheet.addRow({
       date: exp.date,
       vendor: exp.vendor,
@@ -172,12 +216,18 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
       gross: exp.amount,
       tax: exp.tax ?? 0,
       net: signed,
+      paymentSource: PAYMENT_SOURCE_LABELS[exp.paymentSource ?? 'company_card'],
+      billable: exp.billable ? 'Yes' : 'No',
+      markup: exp.billable && exp.markupPercent ? exp.markupPercent / 100 : 0,
+      clientBillable: billableTotal,
       review: exp.reviewStatus === 'needs_review' ? 'NEEDS REVIEW' : 'Confirmed',
       receipt: exp.receiptDocumentId ? docMap.get(exp.receiptDocumentId) ?? '' : '',
       notes: exp.notes || exp.reviewReason || '',
     });
     row.getCell('gross').numFmt = '$#,##0.00';
     row.getCell('tax').numFmt = '$#,##0.00';
+    row.getCell('markup').numFmt = '0.0%';
+    row.getCell('clientBillable').numFmt = '$#,##0.00;($#,##0.00);"-"';
     row.getCell('net').numFmt = '$#,##0.00;($#,##0.00);"-"';
     if (exp.reviewStatus === 'needs_review') {
       row.getCell('review').fill = {

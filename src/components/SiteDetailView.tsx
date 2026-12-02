@@ -4,12 +4,15 @@ import {
   ArrowLeft,
   Calendar,
   Car,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   Copy,
+  CreditCard,
   Download,
   Edit3,
   Eye,
+  FileDown,
   FileSpreadsheet,
   FileText,
   History,
@@ -21,11 +24,13 @@ import {
   Receipt,
   RefreshCw,
   Share2,
+  Square,
   Trash2,
   Upload,
   XCircle,
 } from 'lucide-react';
 import {
+  createId,
   db,
   detectDocumentKind,
   getSettings,
@@ -44,6 +49,10 @@ import { getGoogleSessionInfo } from '../services/google/googleAuth';
 import type { RawEmailAttachment } from '../services/parsers/deterministicParser';
 import { parseReceiptImageWithGemini } from '../services/parsers/geminiParser';
 import {
+  buildExpensePacketFilename,
+  exportExpensePacketPdfBlob,
+} from '../services/pdf/expensePacketPdf';
+import {
   cancelBookingManually,
   convertBookingToExpense,
   reconcileParsedBookingEvent,
@@ -51,15 +60,20 @@ import {
 } from '../services/reconciler';
 import { shareTripItinerary } from '../services/share/tripShare';
 import {
+  clientBillableAmount,
   computeSiteFinancials,
   ENTRY_TYPE_LABELS,
   EXPENSE_CATEGORY_LABELS,
   signedExpenseAmount,
   type Booking,
+  type DocumentBlob,
   type DocumentRecord,
+  type Expense,
+  type ProjectChecklistItem,
   type SiteTrip,
 } from '../types/models';
 import { BookingModal } from './BookingModal';
+import { CardCsvMatcherModal } from './CardCsvMatcherModal';
 import { ExpenseCapturePanel } from './ExpenseCapturePanel';
 import { ExpenseReviewCard } from './ExpenseReviewCard';
 import { ImagePreviewModal } from './ImagePreviewModal';
@@ -160,6 +174,9 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   const [replacingDocId, setReplacingDocId] = useState<string | undefined>(undefined);
   const [convertingBookingId, setConvertingBookingId] = useState<string | null>(null);
   const [pendingPdfBooking, setPendingPdfBooking] = useState<Booking | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [showCsvMatcher, setShowCsvMatcher] = useState(false);
+  const [newTaskText, setNewTaskText] = useState('');
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const bookingPdfInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -481,6 +498,77 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
     setNotesSavedAt(new Date().toLocaleTimeString());
   };
 
+  const checklist: ProjectChecklistItem[] = siteTrip.checklist ?? [];
+  const completedChecklistCount = checklist.filter((c) => c.completed).length;
+
+  const updateChecklist = async (next: ProjectChecklistItem[]) => {
+    await db.siteTrips.update(siteTrip.id, { checklist: next, updatedAt: nowIso() });
+  };
+
+  const addChecklistItem = async (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    await updateChecklist([
+      ...checklist,
+      { id: createId('chk'), text: trimmed, completed: false },
+    ]);
+    setNewTaskText('');
+  };
+
+  const loadStandardCloseoutChecklist = async () => {
+    const defaults = [
+      'Final hotel folio PDF attached & logged in Costs',
+      'Rental car / flight receipts reconciled',
+      'Credit card statement CSV matched (zero missing receipts)',
+      'Project manuscript / closeout docs uploaded',
+      'Combined Expense Packet PDF exported & submitted',
+    ];
+    await updateChecklist([
+      ...checklist,
+      ...defaults.map((text) => ({ id: createId('chk'), text, completed: false })),
+    ]);
+    notify('Added standard project closeout checklist.');
+  };
+
+  const handleExportPdfPacket = async () => {
+    setExportingPdf(true);
+    try {
+      const blobsBySha = new Map<string, DocumentBlob>();
+      for (const doc of documents) {
+        const rec = await db.documentBlobs.get(doc.sha256);
+        if (rec) blobsBySha.set(doc.sha256, rec);
+      }
+      const { blob, attachedCount, pageCount } = await exportExpensePacketPdfBlob({
+        siteTrip,
+        expenses,
+        documents,
+        blobsBySha,
+      });
+      triggerBlobDownload(blob, buildExpensePacketFilename(siteTrip));
+      notify(
+        `Exported Expense Packet PDF (${pageCount} pages, ${attachedCount} attached receipt/folio file(s)).`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'PDF packet export failed');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const cyclePaymentSource = async (exp: Expense) => {
+    const next =
+      exp.paymentSource === 'personal_reimbursable'
+        ? 'company_card'
+        : exp.paymentSource === 'client_direct'
+          ? 'personal_reimbursable'
+          : 'personal_reimbursable';
+    await db.expenses.update(exp.id, { paymentSource: next, updatedAt: nowIso() });
+  };
+
+  const toggleExpenseBillable = async (exp: Expense) => {
+    await db.expenses.update(exp.id, { billable: !exp.billable, updatedAt: nowIso() });
+  };
+
   return (
     <div className="flex h-full flex-col">
       {/* Header */}
@@ -521,6 +609,19 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
           </div>
 
           <div className="no-print flex flex-wrap items-center gap-2">
+            <button
+              disabled={exportingPdf}
+              onClick={() => void handleExportPdfPacket()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-sky-500 disabled:opacity-50"
+              title="Export 1-click Combined PDF Expense Packet (summary cover sheet + all attached receipt photos & PDF folios)"
+            >
+              {exportingPdf ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileDown className="h-3.5 w-3.5" />
+              )}
+              PDF Packet
+            </button>
             <button
               onClick={() => void handleExportExcel()}
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-500"
@@ -625,7 +726,13 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                 Receipt,
               ],
               ['documents', `Docs & Excel (${documents.length})`, FileSpreadsheet],
-              ['notes', 'Project Notes', FileText],
+              [
+                'notes',
+                checklist.length > 0
+                  ? `Notes & Checklist (${completedChecklistCount}/${checklist.length})`
+                  : 'Notes & Checklist',
+                FileText,
+              ],
               ['itinerary', `Travel & Itinerary (${activeBookings.length})`, Plane],
             ] as const
           ).map(([id, label, TabIcon]) => (
@@ -941,27 +1048,32 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
             {/* Summary cards */}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3.5">
-                <p className="text-xs text-sky-300">Net Job Total</p>
+                <p className="text-xs text-sky-300">Net Project Cost</p>
                 <p className="mt-1 font-mono text-xl font-bold text-white">
                   {fmtMoney(financials.netJobTotal)}
                 </p>
+                {(financials.refunds > 0 || financials.travelCredits > 0) && (
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    -{fmtMoney(financials.refunds + financials.travelCredits)} refunds/credits
+                  </p>
+                )}
+              </div>
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5">
+                <p className="text-xs text-amber-300">Reimbursable (Personal)</p>
+                <p className="mt-1 font-mono text-lg font-semibold text-amber-200">
+                  {fmtMoney(financials.reimbursableTotal)}
+                </p>
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
-                <p className="text-xs text-slate-400">Charges + Fees</p>
+                <p className="text-xs text-slate-400">Company Card</p>
                 <p className="mt-1 font-mono text-lg font-semibold text-slate-100">
-                  {fmtMoney(financials.grossCharges + financials.fees)}
+                  {fmtMoney(financials.companyCardTotal)}
                 </p>
               </div>
-              <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
-                <p className="text-xs text-slate-400">Refunds</p>
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5">
+                <p className="text-xs text-emerald-300">Client Billable</p>
                 <p className="mt-1 font-mono text-lg font-semibold text-emerald-400">
-                  -{fmtMoney(financials.refunds)}
-                </p>
-              </div>
-              <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
-                <p className="text-xs text-slate-400">Travel Credits Held</p>
-                <p className="mt-1 font-mono text-lg font-semibold text-amber-300">
-                  {fmtMoney(financials.travelCredits)}
+                  {fmtMoney(financials.clientBillableTotal)}
                 </p>
               </div>
             </div>
@@ -970,7 +1082,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
             {reviewQueue.length > 0 && (
               <div className="space-y-2.5">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-300">
-                  Action Needed — Booking Changes & Cancellations ({reviewQueue.length})
+                  Action Needed — Review Queue ({reviewQueue.length})
                 </h3>
                 {reviewQueue.map((exp) => (
                   <ExpenseReviewCard key={exp.id} expense={exp} />
@@ -978,27 +1090,50 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
               </div>
             )}
 
-            {/* Multi-modal capture panel */}
-            <ExpenseCapturePanel siteTripId={siteTrip.id} siteNames={allSiteNames} />
+            {/* Multi-modal capture panel (Text, Photo/PDF, Voice, Mileage, Per-Diem, Keep) */}
+            <ExpenseCapturePanel
+              siteTripId={siteTrip.id}
+              siteNames={allSiteNames}
+              projectStartDate={siteTrip.startDate}
+              projectEndDate={siteTrip.endDate}
+            />
 
             {/* Expense ledger table */}
             <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/70">
-              <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
                 <h3 className="text-sm font-semibold text-white">
-                  Job Expense Ledger ({expenses.length})
+                  Project Cost Ledger ({expenses.length})
                 </h3>
-                <button
-                  onClick={() => void handleExportExcel()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5" />
-                  Export Job Excel (.xlsx)
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={() => setShowCsvMatcher(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                    title="Upload a credit card CSV statement to spot missing receipts"
+                  >
+                    <CreditCard className="h-3.5 w-3.5 text-sky-400" />
+                    Match Card CSV
+                  </button>
+                  <button
+                    disabled={exportingPdf}
+                    onClick={() => void handleExportPdfPacket()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                  >
+                    <FileDown className="h-3.5 w-3.5" />
+                    PDF Packet
+                  </button>
+                  <button
+                    onClick={() => void handleExportExcel()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                    Excel (.xlsx)
+                  </button>
+                </div>
               </div>
 
               {expenses.length === 0 ? (
                 <p className="p-6 text-center text-sm text-slate-400">
-                  No expenses logged for this site yet.
+                  No costs logged for this project yet.
                 </p>
               ) : (
                 <div className="overflow-x-auto">
@@ -1008,8 +1143,8 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                         <th className="px-4 py-2.5">Date</th>
                         <th className="px-4 py-2.5">Vendor</th>
                         <th className="px-4 py-2.5">Category</th>
+                        <th className="px-4 py-2.5">Source / Billing</th>
                         <th className="px-4 py-2.5">Type</th>
-                        <th className="px-4 py-2.5">Input</th>
                         <th className="px-4 py-2.5 text-right">Net Impact</th>
                         <th className="px-4 py-2.5 text-right"></th>
                       </tr>
@@ -1017,12 +1152,14 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                     <tbody className="divide-y divide-slate-800/70">
                       {expenses.map((exp) => {
                         const signed = signedExpenseAmount(exp);
+                        const billAmt = clientBillableAmount(exp);
+                        const isPersonal = exp.paymentSource === 'personal_reimbursable';
                         return (
                           <tr key={exp.id} className="hover:bg-slate-800/40">
-                            <td className="whitespace-nowrap px-4 py-2.5 font-mono text-slate-400">
+                            <td className="whitespace-nowrap px-4 py-3 font-mono text-slate-400">
                               {exp.date}
                             </td>
-                            <td className="px-4 py-2.5">
+                            <td className="px-4 py-3">
                               <div className="font-medium text-slate-100">{exp.vendor}</div>
                               {exp.notes && (
                                 <div className="max-w-xs truncate text-[11px] text-slate-500">
@@ -1030,10 +1167,46 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                                 </div>
                               )}
                             </td>
-                            <td className="px-4 py-2.5 text-slate-300">
+                            <td className="px-4 py-3 text-slate-300">
                               {EXPENSE_CATEGORY_LABELS[exp.category]}
                             </td>
-                            <td className="px-4 py-2.5">
+                            <td className="px-4 py-3">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void cyclePaymentSource(exp)}
+                                  title="Click to toggle Company Card vs Personal (Reimbursable)"
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                                    isPersonal
+                                      ? 'border border-amber-500/35 bg-amber-500/15 text-amber-300'
+                                      : exp.paymentSource === 'client_direct'
+                                        ? 'border border-violet-500/35 bg-violet-500/15 text-violet-300'
+                                        : 'border border-slate-700 bg-slate-800/80 text-slate-300'
+                                  }`}
+                                >
+                                  {isPersonal
+                                    ? 'Personal'
+                                    : exp.paymentSource === 'client_direct'
+                                      ? 'Client'
+                                      : 'Company'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void toggleExpenseBillable(exp)}
+                                  title="Click to toggle Client Billable"
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                                    exp.billable
+                                      ? 'border border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                                      : 'border border-slate-800 text-slate-500 hover:border-slate-700 hover:text-slate-300'
+                                  }`}
+                                >
+                                  {exp.billable
+                                    ? `Billable${exp.markupPercent ? ` +${exp.markupPercent}%` : ''}`
+                                    : '+Billable'}
+                                </button>
+                              </div>
+                            </td>
+                            <td className="px-4 py-3">
                               <span
                                 className={`rounded px-1.5 py-0.5 text-[11px] ${
                                   exp.entryType === 'refund' || exp.entryType === 'travel_credit'
@@ -1047,13 +1220,17 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                                 {ENTRY_TYPE_LABELS[exp.entryType]}
                               </span>
                             </td>
-                            <td className="px-4 py-2.5 text-slate-400">{exp.inputMethod}</td>
                             <td
-                              className={`whitespace-nowrap px-4 py-2.5 text-right font-mono font-semibold ${
+                              className={`whitespace-nowrap px-4 py-3 text-right font-mono font-semibold ${
                                 signed < 0 ? 'text-emerald-400' : 'text-slate-100'
                               }`}
                             >
-                              {fmtMoney(signed)}
+                              <div>{fmtMoney(signed)}</div>
+                              {exp.billable && Math.abs(billAmt - signed) > 0.01 && (
+                                <div className="text-[10px] font-normal text-emerald-400">
+                                  Bill: {fmtMoney(billAmt)}
+                                </div>
+                              )}
                             </td>
                             <td className="px-4 py-2.5 text-right">
                               <div className="inline-flex items-center gap-1">
@@ -1249,33 +1426,148 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
           </div>
         )}
 
-        {/* ==================== SITE NOTES TAB ==================== */}
+        {/* ==================== CHECKLIST & PROJECT NOTES TAB ==================== */}
         {tab === 'notes' && (
-          <div className="mx-auto max-w-4xl space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">
-                Site Notes — {siteTrip.siteName}
-              </h3>
-              <div className="flex items-center gap-3">
-                {notesSavedAt && (
-                  <span className="text-xs text-emerald-400">Saved at {notesSavedAt}</span>
+          <div className="mx-auto max-w-4xl space-y-6">
+            {/* Project Closeout / Deliverables Checklist */}
+            <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-white">
+                    Project Checklist &amp; Closeout Punchlist
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    {checklist.length > 0
+                      ? `${completedChecklistCount} of ${checklist.length} completed`
+                      : 'Track field deliverables, closeout files, and expense submission steps.'}
+                  </p>
+                </div>
+                {checklist.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void loadStandardCloseoutChecklist()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/20"
+                  >
+                    <CheckSquare className="h-3.5 w-3.5" />
+                    Load Closeout Template
+                  </button>
                 )}
-                <button
-                  onClick={() => void saveNotes()}
-                  className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
-                >
-                  Save Notes
-                </button>
               </div>
+
+              {checklist.length > 0 && (
+                <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all"
+                    style={{
+                      width: `${Math.round((completedChecklistCount / checklist.length) * 100)}%`,
+                    }}
+                  />
+                </div>
+              )}
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void addChecklistItem(newTaskText);
+                }}
+                className="mt-3 flex gap-2"
+              >
+                <input
+                  value={newTaskText}
+                  onChange={(e) => setNewTaskText(e.target.value)}
+                  placeholder="Add a project task or closeout item…"
+                  className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!newTaskText.trim()}
+                  className="inline-flex items-center gap-1 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add
+                </button>
+              </form>
+
+              {checklist.length > 0 && (
+                <ul className="mt-3 divide-y divide-slate-800/70">
+                  {checklist.map((item) => (
+                    <li
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 py-2.5 text-sm"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateChecklist(
+                            checklist.map((c) =>
+                              c.id === item.id
+                                ? {
+                                    ...c,
+                                    completed: !c.completed,
+                                    completedAt: !c.completed ? nowIso() : undefined,
+                                  }
+                                : c,
+                            ),
+                          )
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                      >
+                        {item.completed ? (
+                          <CheckSquare className="h-4 w-4 shrink-0 text-emerald-400" />
+                        ) : (
+                          <Square className="h-4 w-4 shrink-0 text-slate-500" />
+                        )}
+                        <span
+                          className={`truncate text-xs sm:text-sm ${
+                            item.completed ? 'text-slate-500 line-through' : 'text-slate-100'
+                          }`}
+                        >
+                          {item.text}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateChecklist(checklist.filter((c) => c.id !== item.id))
+                        }
+                        className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                        title="Remove task"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
-            <textarea
-              rows={14}
-              value={notesDraft}
-              onChange={(e) => setNotesDraft(e.target.value)}
-              onBlur={() => void saveNotes()}
-              placeholder="Site contact numbers, gate access codes, safety/PPE requirements, manuscript notes, hotel parking tips..."
-              className="w-full rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-sm leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-            />
+
+            {/* Project Notes */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-white">
+                  Project Notes — {siteTrip.siteName}
+                </h3>
+                <div className="flex items-center gap-3">
+                  {notesSavedAt && (
+                    <span className="text-xs text-emerald-400">Saved at {notesSavedAt}</span>
+                  )}
+                  <button
+                    onClick={() => void saveNotes()}
+                    className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+                  >
+                    Save Notes
+                  </button>
+                </div>
+              </div>
+              <textarea
+                rows={12}
+                value={notesDraft}
+                onChange={(e) => setNotesDraft(e.target.value)}
+                onBlur={() => void saveNotes()}
+                placeholder="Site contact numbers, gate access codes, safety/PPE requirements, manuscript notes, hotel parking tips..."
+                className="w-full rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-sm leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
           </div>
         )}
       </div>
@@ -1328,6 +1620,15 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
           filename={previewImage.filename}
           blob={previewImage.blob}
           onClose={() => setPreviewImage(null)}
+        />
+      )}
+
+      {showCsvMatcher && (
+        <CardCsvMatcherModal
+          siteTrip={siteTrip}
+          expenses={expenses}
+          onClose={() => setShowCsvMatcher(false)}
+          onNotify={notify}
         />
       )}
     </div>
