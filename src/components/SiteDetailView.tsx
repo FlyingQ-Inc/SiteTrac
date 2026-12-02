@@ -484,56 +484,53 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   return (
     <div className="flex h-full flex-col">
       {/* Header */}
-      <div className="border-b border-slate-800 bg-slate-900/60 px-4 py-4 sm:px-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="border-b border-slate-800 bg-slate-900/70 px-5 py-5 sm:px-7">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3">
             {onBack && (
               <button
                 onClick={onBack}
-                className="mt-0.5 rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-300 hover:bg-slate-800 lg:hidden"
+                className="mt-0.5 rounded-xl border border-slate-800 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800 lg:hidden"
+                aria-label="Back to Projects"
               >
                 <ArrowLeft className="h-4 w-4" />
               </button>
             )}
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-xl font-bold tracking-tight text-white">{siteTrip.siteName}</h1>
+                <h1 className="text-2xl font-bold tracking-tight text-white">{siteTrip.siteName}</h1>
                 {siteTrip.clientName && (
-                  <span className="rounded-md border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-xs font-medium text-violet-300">
+                  <span className="rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-0.5 text-xs font-medium text-violet-300">
                     {siteTrip.clientName}
                   </span>
                 )}
                 {siteTrip.jobCode && (
-                  <span className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-xs text-sky-300">
+                  <span className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 font-mono text-xs font-medium text-sky-300">
                     {siteTrip.jobCode}
                   </span>
                 )}
-                <span className="rounded-md bg-slate-800 px-2 py-0.5 text-xs capitalize text-slate-300">
+                <span className="rounded-lg bg-slate-800 px-2.5 py-0.5 text-xs font-medium capitalize text-slate-300">
                   {siteTrip.status === 'upcoming' ? 'Planning' : siteTrip.status}
                 </span>
               </div>
-              <p className="mt-1 text-xs text-slate-400">
+              <p className="mt-1.5 text-xs text-slate-400">
                 {siteTrip.startDate} → {siteTrip.endDate}
                 {siteTrip.location ? ` • ${siteTrip.location}` : ''}
-                {` • Net Cost: ${fmtMoney(financials.netJobTotal)}`}
-                {siteTrip.budget !== undefined && siteTrip.budget > 0
-                  ? ` / ${fmtMoney(siteTrip.budget)} budget`
-                  : ''}
               </p>
             </div>
           </div>
 
-          <div className="no-print flex flex-wrap items-center gap-1.5">
+          <div className="no-print flex flex-wrap items-center gap-2">
             <button
               onClick={() => void handleExportExcel()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-500"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
               Export .xlsx
             </button>
             <button
               onClick={() => setShowEditSite(true)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white"
               title="Edit Project details"
             >
               <Edit3 className="h-3.5 w-3.5" />
@@ -546,45 +543,102 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                   onDeleted();
                 }
               }}
-              className="rounded-lg border border-slate-800 p-1.5 text-slate-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400"
+              className="rounded-xl border border-slate-800 p-2 text-slate-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400"
               title="Delete Project"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-4 w-4" />
             </button>
           </div>
         </div>
 
+        {/* Project KPI strip */}
+        <div className="no-print mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <button
+            type="button"
+            onClick={() => setTab('expenses')}
+            className="rounded-xl border border-slate-800/90 bg-slate-950/60 px-3.5 py-2.5 text-left transition hover:border-slate-700"
+          >
+            <div className="text-[11px] font-medium text-slate-400">Net Project Cost</div>
+            <div className="mt-0.5 font-mono text-base font-bold text-emerald-400">
+              {fmtMoney(financials.netJobTotal)}
+            </div>
+          </button>
+          <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 px-3.5 py-2.5">
+            <div className="text-[11px] font-medium text-slate-400">
+              {siteTrip.budget && siteTrip.budget > 0 ? 'Budget Remaining' : 'Cost Entries'}
+            </div>
+            {siteTrip.budget && siteTrip.budget > 0 ? (
+              <div
+                className={`mt-0.5 font-mono text-base font-bold ${
+                  siteTrip.budget - financials.netJobTotal < 0 ? 'text-rose-400' : 'text-slate-100'
+                }`}
+              >
+                {fmtMoney(siteTrip.budget - financials.netJobTotal)}
+              </div>
+            ) : (
+              <div className="mt-0.5 font-mono text-base font-bold text-slate-100">
+                {expenses.length}
+                {reviewQueue.length > 0 && (
+                  <span className="ml-1.5 font-sans text-xs font-medium text-amber-300">
+                    ({reviewQueue.length} review)
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setTab('documents')}
+            className="rounded-xl border border-slate-800/90 bg-slate-950/60 px-3.5 py-2.5 text-left transition hover:border-slate-700"
+          >
+            <div className="text-[11px] font-medium text-slate-400">Docs &amp; Folios</div>
+            <div className="mt-0.5 font-mono text-base font-bold text-slate-100">
+              {documents.length}
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('itinerary')}
+            className="rounded-xl border border-slate-800/90 bg-slate-950/60 px-3.5 py-2.5 text-left transition hover:border-slate-700"
+          >
+            <div className="text-[11px] font-medium text-slate-400">Travel Legs</div>
+            <div className="mt-0.5 font-mono text-base font-bold text-slate-100">
+              {activeBookings.length}
+            </div>
+          </button>
+        </div>
+
         {/* Toast banner */}
         {toast && (
-          <div className="mt-3 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+          <div className="mt-3 rounded-xl border border-sky-500/35 bg-sky-500/10 px-3.5 py-2.5 text-xs font-medium text-sky-200">
             {toast}
           </div>
         )}
 
         {/* Sub-tabs: Project tracking first (Costs, Docs, Notes), Travel & Itinerary as subset */}
-        <div className="no-print mt-4 flex gap-1 overflow-x-auto">
+        <div className="no-print mt-4 inline-flex max-w-full gap-1 overflow-x-auto rounded-xl border border-slate-800/80 bg-slate-950/60 p-1">
           {(
             [
               [
                 'expenses',
-                `Costs (${fmtMoney(financials.netJobTotal)})${
-                  reviewQueue.length > 0 ? ` • ${reviewQueue.length}!` : ''
-                }`,
+                `Costs${reviewQueue.length > 0 ? ` • ${reviewQueue.length}!` : ''}`,
+                Receipt,
               ],
-              ['documents', `Docs & Excel (${documents.length})`],
-              ['notes', 'Project Notes'],
-              ['itinerary', `Travel & Itinerary (${activeBookings.length})`],
+              ['documents', `Docs & Excel (${documents.length})`, FileSpreadsheet],
+              ['notes', 'Project Notes', FileText],
+              ['itinerary', `Travel & Itinerary (${activeBookings.length})`, Plane],
             ] as const
-          ).map(([id, label]) => (
+          ).map(([id, label, TabIcon]) => (
             <button
               key={id}
               onClick={() => setTab(id)}
-              className={`shrink-0 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
                 tab === id
-                  ? 'bg-sky-600 text-white'
-                  : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                  ? 'bg-sky-600 text-white shadow-xs'
+                  : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
               }`}
             >
+              <TabIcon className="h-3.5 w-3.5" />
               {label}
             </button>
           ))}

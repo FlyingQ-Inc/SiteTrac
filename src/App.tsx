@@ -10,10 +10,12 @@ import {
   Inbox,
   Loader2,
   Mail,
+  Moon,
   Plus,
   Search,
   Settings,
   Sparkles,
+  Sun,
   Trash2,
   WifiOff,
 } from 'lucide-react';
@@ -23,6 +25,7 @@ import { ReceiptsInboxView } from './components/ReceiptsInboxView';
 import { SettingsView } from './components/SettingsView';
 import { SiteDetailView } from './components/SiteDetailView';
 import { SiteModal } from './components/SiteModal';
+import { SiteTracLogo } from './components/SiteTracLogo';
 import { getGoogleSessionInfo, subscribeGoogleAuth } from './services/google/googleAuth';
 import { isDemoSite, loadSampleWorkTravelData, removeDemoSites } from './services/seedDemoData';
 import {
@@ -32,6 +35,13 @@ import {
   subscribeAutoSync,
   type AutoSyncState,
 } from './services/sync/autoSync';
+import {
+  applyThemeToDom,
+  getTheme,
+  subscribeTheme,
+  toggleTheme,
+  type ThemeMode,
+} from './services/theme';
 import {
   computeSiteFinancials,
   isCurrentSiteTrip,
@@ -52,7 +62,13 @@ export const App: React.FC = () => {
   );
   const [syncState, setSyncState] = useState<AutoSyncState>(getAutoSyncState());
   const [googleConnected, setGoogleConnected] = useState(getGoogleSessionInfo().connected);
+  const [theme, setThemeState] = useState<ThemeMode>(getTheme());
   const [showPastSection, setShowPastSection] = useState(true);
+
+  useEffect(() => {
+    applyThemeToDom(theme);
+    return subscribeTheme(setThemeState);
+  }, []);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -172,24 +188,41 @@ export const App: React.FC = () => {
   return (
     <div className="flex h-full flex-col bg-slate-950 text-slate-100 lg:flex-row">
       {/* ==================== DESKTOP SIDEBAR (Linux) ==================== */}
-      <aside className="no-print hidden w-72 shrink-0 flex-col border-r border-slate-800/90 bg-slate-900/70 lg:flex">
+      <aside className="no-print hidden w-76 shrink-0 flex-col border-r border-slate-800/90 bg-slate-900/75 lg:flex">
         <div className="flex items-center justify-between border-b border-slate-800 px-4 py-4">
-          <div className="flex items-center gap-2.5">
-            <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="SiteTrac" className="h-8 w-8 rounded-lg" />
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedSiteId(null);
+              setNav('sites');
+            }}
+            className="flex items-center gap-3 text-left"
+          >
+            <SiteTracLogo className="h-9 w-9 shrink-0 drop-shadow-xs" />
             <div>
-              <div className="text-base font-bold tracking-tight text-white">SiteTrac</div>
-              <div className="text-[11px] text-slate-400">Projects, Costs &amp; Travel</div>
+              <div className="text-[16px] font-bold tracking-tight text-white">SiteTrac</div>
+              <div className="text-[11px] font-medium text-slate-400">Projects, Costs &amp; Travel</div>
             </div>
-          </div>
-          {!isOnline && (
-            <span
-              className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300"
-              title="Working offline — all data stored locally"
+          </button>
+          <div className="flex items-center gap-1.5">
+            {!isOnline && (
+              <span
+                className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-300"
+                title="Working offline — all data stored locally"
+              >
+                <WifiOff className="h-3 w-3" />
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => toggleTheme()}
+              className="rounded-lg border border-slate-800 bg-slate-950/60 p-2 text-slate-400 hover:border-slate-700 hover:text-white"
+              title={theme === 'dark' ? 'Switch to Soft Daylight mode' : 'Switch to Warm Dark mode'}
+              aria-label="Toggle color theme"
             >
-              <WifiOff className="h-3 w-3" />
-              Offline
-            </span>
-          )}
+              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+          </div>
         </div>
 
         {/* Nav links */}
@@ -370,17 +403,33 @@ export const App: React.FC = () => {
       {/* ==================== MAIN CONTENT ==================== */}
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {/* Mobile top bar */}
-        <header className="no-print flex items-center justify-between border-b border-slate-800 bg-slate-900/80 px-4 py-3 lg:hidden">
-          <div className="flex items-center gap-2">
-            <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="SiteTrac" className="h-6 w-6 rounded-md" />
-            <span className="text-sm font-bold text-white">SiteTrac</span>
+        <header className="no-print flex items-center justify-between border-b border-slate-800 bg-slate-900/85 px-4 py-3 lg:hidden">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedSiteId(null);
+              setNav('sites');
+            }}
+            className="flex items-center gap-2.5"
+          >
+            <SiteTracLogo className="h-7 w-7" />
+            <span className="text-sm font-bold tracking-tight text-white">SiteTrac</span>
             {!isOnline && (
               <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
                 Offline
               </span>
             )}
-          </div>
+          </button>
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => toggleTheme()}
+              className="rounded-lg border border-slate-800 bg-slate-950/60 p-1.5 text-slate-400 hover:text-white"
+              title={theme === 'dark' ? 'Switch to Soft Daylight mode' : 'Switch to Warm Dark mode'}
+              aria-label="Toggle color theme"
+            >
+              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
             {syncState.phase === 'needs_reconnect' && (
               <button
                 onClick={() => void handleQuickSyncClick()}
@@ -414,22 +463,70 @@ export const App: React.FC = () => {
           )}
 
           {nav === 'sites' && !selectedSite && (
-            <div className="mx-auto max-w-4xl space-y-5 p-4 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="mx-auto max-w-5xl space-y-6 p-5 sm:p-8">
+              <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h1 className="text-2xl font-bold text-white">Projects</h1>
-                  <p className="mt-0.5 text-xs text-slate-400">
-                    Track project costs, PDF folios &amp; receipts, manuscripts, site notes, and trip itineraries — local-first with automatic Google Drive sync.
+                  <h1 className="text-2xl font-bold tracking-tight text-white">Projects</h1>
+                  <p className="mt-1 text-sm text-slate-400">
+                    Track project costs, PDF folios &amp; receipts, manuscripts, site notes, and trip itineraries.
                   </p>
                 </div>
                 <button
                   onClick={() => setShowNewSite(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-sky-500"
                 >
                   <Plus className="h-4 w-4" />
                   New Project
                 </button>
               </div>
+
+              {/* Calm Portfolio Overview Strip */}
+              {visibleSites.length > 0 && (() => {
+                const totalNetCosts = visibleSites.reduce((sum, s) => {
+                  const fin = computeSiteFinancials(allExpenses.filter((e) => e.siteTripId === s.id));
+                  return sum + fin.netJobTotal;
+                }, 0);
+                return (
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    <div className="st-card rounded-2xl border border-slate-800 bg-slate-900/75 px-4 py-3.5">
+                      <div className="text-xs font-medium text-slate-400">Active &amp; Planned</div>
+                      <div className="mt-1 font-mono text-xl font-bold text-white">
+                        {currentAndUpcoming.length}
+                        <span className="ml-1.5 text-xs font-normal text-slate-500">
+                          / {visibleSites.length} total
+                        </span>
+                      </div>
+                    </div>
+                    <div className="st-card rounded-2xl border border-slate-800 bg-slate-900/75 px-4 py-3.5">
+                      <div className="text-xs font-medium text-slate-400">Tracked Project Costs</div>
+                      <div className="mt-1 font-mono text-xl font-bold text-emerald-400">
+                        ${totalNetCosts.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setNav('review')}
+                      className={`st-card col-span-2 rounded-2xl border px-4 py-3.5 text-left transition sm:col-span-1 ${
+                        pendingReviews.length > 0
+                          ? 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15'
+                          : 'border-slate-800 bg-slate-900/75 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="text-xs font-medium text-slate-400">Receipts Inbox</div>
+                      <div
+                        className={`mt-1 font-mono text-xl font-bold ${
+                          pendingReviews.length > 0 ? 'text-amber-300' : 'text-slate-300'
+                        }`}
+                      >
+                        {pendingReviews.length}
+                        <span className="ml-1.5 font-sans text-xs font-normal text-slate-400">
+                          {pendingReviews.length === 1 ? 'needs review' : 'need review'}
+                        </span>
+                      </div>
+                    </button>
+                  </div>
+                );
+              })()}
 
               {syncState.phase === 'needs_reconnect' && isOnline && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">

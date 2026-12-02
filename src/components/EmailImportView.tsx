@@ -6,10 +6,15 @@ import {
   Loader2,
   Mail,
   RefreshCw,
+  Search,
   Sparkles,
 } from 'lucide-react';
 import { db, getSettings, nowIso } from '../db/database';
-import { GmailProvider, runEmailSyncAndReconcile } from '../services/email/emailProvider';
+import {
+  GmailProvider,
+  runEmailSyncAndReconcile,
+  type GmailLookbackDays,
+} from '../services/email/emailProvider';
 import { syncBookingToGoogleCalendar } from '../services/google/calendarSync';
 import { getGoogleSessionInfo, subscribeGoogleAuth } from '../services/google/googleAuth';
 import { parseEmailHybrid } from '../services/parsers/hybridParser';
@@ -31,6 +36,8 @@ export const EmailImportView: React.FC<EmailImportViewProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [lookbackDays, setLookbackDays] = useState<GmailLookbackDays>(180);
+  const [customQuery, setCustomQuery] = useState('');
 
   // Manual email paste importer
   const [pasteSubject, setPasteSubject] = useState('');
@@ -51,13 +58,17 @@ export const EmailImportView: React.FC<EmailImportViewProps> = ({
       db.processedEmails.orderBy('processedAt').reverse().limit(30).toArray(),
     ) ?? [];
 
-  const handleGmailSync = async (forceReprocess = false) => {
+  const handleGmailSync = async (forceReprocess = false, queryOverride?: string) => {
     setSyncing(true);
     setSyncError(null);
     setSyncMessage(null);
     try {
       const provider = new GmailProvider();
-      const summary = await runEmailSyncAndReconcile(provider, { forceReprocess });
+      const summary = await runEmailSyncAndReconcile(provider, {
+        forceReprocess,
+        lookbackDays,
+        customQuery: queryOverride,
+      });
 
       // Auto-sync touched bookings to Google Calendar if enabled
       const settings = await getSettings();
@@ -75,7 +86,11 @@ export const EmailImportView: React.FC<EmailImportViewProps> = ({
       }
 
       setSyncMessage(
-        `Scanned ${summary.scanned} messages: ${summary.expensesLogged} receipt/folio cost(s) logged, ${summary.created} new travel booking(s), ${summary.modified} updated, ${summary.cancelled} cancelled.`,
+        `Scanned ${summary.scanned} message(s)${
+          summary.skippedAlreadyProcessed > 0
+            ? ` (${summary.skippedAlreadyProcessed} already processed)`
+            : ''
+        }: ${summary.expensesLogged} receipt/folio cost(s) logged, ${summary.created} new travel booking(s), ${summary.modified} updated, ${summary.cancelled} cancelled.`,
       );
     } catch (err) {
       setSyncError(err instanceof Error ? err.message : 'Gmail sync failed');
@@ -191,6 +206,20 @@ export const EmailImportView: React.FC<EmailImportViewProps> = ({
               </>
             ) : (
               <>
+                <select
+                  value={String(lookbackDays)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setLookbackDays(v === 'all' ? 'all' : (Number(v) as GmailLookbackDays));
+                  }}
+                  aria-label="Gmail lookback window"
+                  className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+                >
+                  <option value="60">Last 60 days</option>
+                  <option value="180">Last 6 months</option>
+                  <option value="365">Last 1 year</option>
+                  <option value="all">All time</option>
+                </select>
                 <button
                   disabled={syncing}
                   onClick={() => void handleGmailSync(false)}
@@ -201,13 +230,13 @@ export const EmailImportView: React.FC<EmailImportViewProps> = ({
                   ) : (
                     <RefreshCw className="h-4 w-4" />
                   )}
-                  Sync Gmail & Re-Check Codes
+                  Sync Gmail &amp; Folios
                 </button>
                 <button
                   disabled={syncing}
                   onClick={() => void handleGmailSync(true)}
                   className="rounded-xl border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50"
-                  title="Re-scan previously seen messages"
+                  title="Re-scan previously seen messages across the selected lookback window"
                 >
                   Force Full Re-Check
                 </button>
@@ -215,6 +244,36 @@ export const EmailImportView: React.FC<EmailImportViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* Targeted Older Receipt / Custom Gmail Search */}
+        {googleSession.connected && (
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-4">
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-slate-500" />
+              <input
+                value={customQuery}
+                onChange={(e) => setCustomQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && customQuery.trim()) {
+                    e.preventDefault();
+                    void handleGmailSync(true, customQuery.trim());
+                  }
+                }}
+                placeholder='Search older Gmail receipts (e.g. has:attachment receipt, from:hilton, folio)'
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 py-2 pr-3 pl-9 text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={syncing || !customQuery.trim()}
+              onClick={() => void handleGmailSync(true, customQuery.trim())}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3.5 py-2 text-xs font-medium text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
+            >
+              {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
+              Pull Matching Emails
+            </button>
+          </div>
+        )}
 
         {syncMessage && (
           <div className="mt-4 flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">

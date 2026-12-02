@@ -460,20 +460,31 @@ export function parseEmailDeterministic(email: RawEmailInput): DeterministicPars
   const hasPdfAttachment = (email.attachments ?? []).some(
     (a) => a.mimeType === 'application/pdf' || a.filename.toLowerCase().endsWith('.pdf'),
   );
+  const hasAnyReceiptAttachment = (email.attachments ?? []).some(
+    (a) =>
+      a.mimeType === 'application/pdf' ||
+      a.mimeType.startsWith('image/') ||
+      /\.(pdf|png|jpe?g|webp)$/i.test(a.filename),
+  );
   const isCancelled = CANCELLATION_RE.test(combined);
   const isModified = !isCancelled && MODIFICATION_RE.test(combined);
   const isReceipt =
     !isCancelled &&
     !isModified &&
     (RECEIPT_RE.test(combined) ||
-      (hasPdfAttachment && ATTACHMENT_RECEIPT_NAME_RE.test(attachmentNames)));
+      (hasAnyReceiptAttachment && ATTACHMENT_RECEIPT_NAME_RE.test(attachmentNames)));
 
   const looksLikeTravel = Boolean(
     bookingType || confirmationCode || isCancelled || isModified || isReceipt,
   );
 
   if (!looksLikeTravel) {
-    if (GENERIC_RECEIPT_SUBJECT_RE.test(email.subject) || hasPdfAttachment) {
+    if (
+      GENERIC_RECEIPT_SUBJECT_RE.test(email.subject) ||
+      GENERIC_RECEIPT_SUBJECT_RE.test(email.textBody) ||
+      hasPdfAttachment ||
+      hasAnyReceiptAttachment
+    ) {
       return buildDigitalReceiptResult(undefined);
     }
 

@@ -14,12 +14,12 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'icon-192.svg', 'icon-512.svg'],
       manifest: {
-        name: 'SiteTrac — Work Travel & Expenses',
+        name: 'SiteTrac — Projects, Costs & Travel',
         short_name: 'SiteTrac',
         description:
-          'Local-first work travel itinerary, cancellation reconciliation, and site expense tracker',
-        theme_color: '#0f172a',
-        background_color: '#0b1120',
+          'Local-first field project tracker, PDF folio & expense ledger, and travel itinerary manager',
+        theme_color: '#141518',
+        background_color: '#111215',
         display: 'standalone',
         start_url: base,
         scope: base,

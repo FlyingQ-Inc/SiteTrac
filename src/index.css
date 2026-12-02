@@ -1,5 +1,93 @@
 @import "tailwindcss";
 
+/* ==========================================================================
+   SiteTrac Visual System — Warm Charcoal Dark (Default) + Soft Daylight Light
+   Designed for low eye-strain, crisp hierarchy, and comfortable long sessions.
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* Warm low-glare charcoal neutrals (replaces harsh cold blue-black) */
+  --color-slate-950: #111215;
+  --color-slate-900: #181a1f;
+  --color-slate-800: #252831;
+  --color-slate-700: #343946;
+  --color-slate-600: #4c5262;
+  --color-slate-500: #777d8d;
+  --color-slate-400: #a0a6b5;
+  --color-slate-300: #c9cdd6;
+  --color-slate-200: #e3e5ea;
+  --color-slate-100: #f3f2ee;
+
+  /* Precision Field Teal accent (harmonized with SiteTrac pin mark) */
+  --color-sky-600: #0d9488;
+  --color-sky-500: #14b8a6;
+  --color-sky-400: #2dd4bf;
+  --color-sky-300: #5eead4;
+  --color-sky-200: #99f6e4;
+
+  /* Warm semantic accents */
+  --color-emerald-600: #059669;
+  --color-emerald-500: #10b981;
+  --color-emerald-400: #34d399;
+  --color-emerald-300: #6ee7b7;
+  --color-amber-500: #f59e0b;
+  --color-amber-400: #fbbf24;
+  --color-amber-300: #fcd34d;
+  --color-amber-200: #fde68a;
+  --color-rose-500: #f43f5e;
+  --color-rose-400: #fb7185;
+  --color-rose-300: #fda4af;
+
+  --st-card-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 2px 10px rgba(0, 0, 0, 0.22);
+  --st-focus-ring: rgba(45, 212, 191, 0.45);
+}
+
+html.theme-light {
+  color-scheme: light;
+
+  /* Soft warm paper daylight palette — zero blinding pure-white glare */
+  --color-slate-950: #f3f1eb;
+  --color-slate-900: #ffffff;
+  --color-slate-800: #e4e0d6;
+  --color-slate-700: #d1cbbd;
+  --color-slate-600: #9d988c;
+  --color-slate-500: #6e717c;
+  --color-slate-400: #555966;
+  --color-slate-300: #373b46;
+  --color-slate-200: #23262f;
+  --color-slate-100: #17191f;
+
+  /* Deep high-contrast teal & semantic tones on warm paper */
+  --color-sky-600: #0f766e;
+  --color-sky-500: #0d9488;
+  --color-sky-400: #0f766e;
+  --color-sky-300: #115e59;
+  --color-sky-200: #134e4a;
+
+  --color-emerald-600: #047857;
+  --color-emerald-500: #059669;
+  --color-emerald-400: #047857;
+  --color-emerald-300: #065f46;
+  --color-emerald-200: #065f46;
+
+  --color-amber-500: #d97706;
+  --color-amber-400: #b45309;
+  --color-amber-300: #92400e;
+  --color-amber-200: #78350f;
+
+  --color-rose-500: #e11d48;
+  --color-rose-400: #be123c;
+  --color-rose-300: #9f1239;
+
+  --color-violet-400: #6d28d9;
+  --color-violet-300: #5b21b6;
+
+  --st-card-shadow: 0 1px 3px rgba(23, 25, 31, 0.06), 0 1px 2px rgba(23, 25, 31, 0.04);
+  --st-focus-ring: rgba(15, 118, 110, 0.35);
+}
+
 @layer base {
   html,
   body,
@@ -7,10 +95,95 @@
     height: 100%;
   }
 
+  body {
+    font-family:
+      'Inter',
+      'Plus Jakarta Sans',
+      -apple-system,
+      BlinkMacSystemFont,
+      'Segoe UI',
+      Roboto,
+      sans-serif;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    transition:
+      background-color 180ms ease,
+      color 180ms ease;
+  }
+
+  .font-mono,
+  td,
+  th {
+    font-variant-numeric: tabular-nums;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease,
+      box-shadow 140ms ease;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--st-focus-ring);
+    outline-offset: 2px;
+  }
+
   * {
     scrollbar-width: thin;
-    scrollbar-color: #334155 transparent;
+    scrollbar-color: var(--color-slate-700) transparent;
   }
+}
+
+/* Soft surface elevation for cards & panels */
+.st-card {
+  box-shadow: var(--st-card-shadow);
+}
+
+/* Light-mode readability refinements */
+html.theme-light .text-white:not([class*="bg-sky-600"]):not([class*="bg-sky-500"]):not([class*="bg-emerald-600"]):not([class*="bg-emerald-500"]):not([class*="bg-rose-600"]):not([class*="bg-rose-500"]):not([class*="bg-amber-600"]) {
+  color: #17191f;
+}
+
+html.theme-light .hover\:text-white:hover:not([class*="bg-sky-600"]):not([class*="bg-emerald-600"]) {
+  color: #111318;
+}
+
+html.theme-light input,
+html.theme-light select,
+html.theme-light textarea {
+  background-color: #ffffff;
+  color: #17191f;
+}
+
+html.theme-light input::placeholder,
+html.theme-light textarea::placeholder {
+  color: #828694;
+}
+
+html.theme-light .rounded-2xl.border {
+  box-shadow: var(--st-card-shadow);
+}
+
+html.theme-light aside {
+  background-color: #ebe8df;
+}
+
+html.theme-light .bg-black\/70 {
+  background-color: rgba(23, 25, 31, 0.45);
+}
+
+html.theme-light .text-slate-950 {
+  color: #ffffff;
 }
 
 @media print {

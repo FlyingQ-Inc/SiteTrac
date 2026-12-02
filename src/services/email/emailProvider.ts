@@ -5,6 +5,8 @@ import { parseEmailHybrid } from '../parsers/hybridParser';
 import { normalizeCode, reconcileParsedBookingEvent, type ReconcileResult } from '../reconciler';
 import { getGoogleAccessToken } from '../google/googleAuth';
 
+export type GmailLookbackDays = 60 | 180 | 365 | 'all';
+
 export interface EmailProvider {
   readonly id: 'gmail' | 'outlook';
   readonly displayName: string;
@@ -13,6 +15,8 @@ export interface EmailProvider {
     sinceIso?: string;
     activeConfirmationCodes: string[];
     maxResults?: number;
+    lookbackDays?: GmailLookbackDays;
+    customQuery?: string;
   }): Promise<RawEmailInput[]>;
 }
 
@@ -89,11 +93,11 @@ function isReceiptOrFolioAttachment(filename: string, mimeType: string, size?: n
   }
   const isImage = mimeType.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(lower);
   if (isImage) {
-    // Skip tiny inline email logos/signatures (< 20 KB) while keeping real receipt photos
-    const likelyReceiptName = /receipt|folio|invoice|bill|ticket|scan|img_|pxl_|dsc/i.test(lower);
+    // Skip tiny inline email logos/signatures (< 12 KB) while keeping real receipt photos
+    const likelyReceiptName = /receipt|folio|invoice|bill|ticket|scan|img_|pxl_|dsc|photo/i.test(lower);
     return Boolean(
       (!size || size <= MAX_ATTACHMENT_BYTES) &&
-        ((size !== undefined && size >= 20_000) || likelyReceiptName),
+        ((size !== undefined && size >= 12_000) || likelyReceiptName),
     );
   }
   return false;
@@ -115,8 +119,16 @@ function extractAttachmentParts(part?: GmailPart): Array<{
     size?: number;
   }> = [];
 
-  const filename = (part.filename || '').trim();
-  const mime = normalizeAttachmentMime(filename, part.mimeType);
+  const rawFilename = (part.filename || '').trim();
+  const mime = normalizeAttachmentMime(rawFilename, part.mimeType);
+  const filename =
+    rawFilename ||
+    (mime === 'application/pdf'
+      ? 'attachment.pdf'
+      : mime.startsWith('image/') && part.body?.attachmentId
+        ? `receipt.${mime.split('/')[1] || 'jpg'}`
+        : '');
+
   if (
     filename &&
     (part.body?.attachmentId || part.body?.data) &&
@@ -281,39 +293,60 @@ export class GmailProvider implements EmailProvider {
     sinceIso?: string;
     activeConfirmationCodes: string[];
     maxResults?: number;
+    lookbackDays?: GmailLookbackDays;
+    customQuery?: string;
   }): Promise<RawEmailInput[]> {
     const token = getGoogleAccessToken();
     if (!token) {
       throw new Error('Connect your Google account in Settings to sync Gmail.');
     }
 
-    const maxResults = options.maxResults ?? 40;
+    const lookback = options.lookbackDays ?? 180;
+    const timeClause = lookback === 'all' ? '' : `newer_than:${lookback}d`;
+    const maxResults =
+      options.maxResults ?? (lookback === 'all' || lookback >= 365 ? 100 : 60);
     const idSet = new Set<string>();
 
-    // Query 1: Dedicated inbox scan — pulls recent inbox messages WITHOUT excluding Promotions
-    // (Gmail frequently classifies DoorDash, Uber Eats, and hotel receipts under Updates/Promotions!)
-    const inboxQuery = 'in:inbox newer_than:60d -in:spam -in:trash';
-    for (const id of await this.listMessageIds(token, inboxQuery, maxResults)) {
-      idSet.add(id);
-    }
-
-    // Query 2: Broad keyword scan (also catches archived travel, folio, and PDF receipt mail)
-    const travelQuery =
-      '(flight OR airline OR hotel OR "rental car" OR reservation OR itinerary OR "schedule change" OR "confirmation" OR cancelled OR canceled OR folio OR invoice OR "stay receipt" OR "rental receipt" OR doordash OR "uber eats" OR grubhub OR toasttab OR squareup OR clover OR spoton OR "receipt from" OR "your receipt" OR "order confirmation" OR uber OR lyft OR parking) newer_than:60d -in:spam -in:trash';
-    for (const id of await this.listMessageIds(token, travelQuery, maxResults)) {
-      idSet.add(id);
-    }
-
-    // Query 2 (KILLER FEATURE): Active PNR / confirmation code targeted re-check!
-    // Catches terse cancellation/modification emails even without standard travel keywords.
-    const cleanCodes = options.activeConfirmationCodes
-      .map(normalizeCode)
-      .filter((c) => c.length >= 5 && !c.startsWith('MANUAL'));
-
-    if (cleanCodes.length > 0) {
-      const codeQuery = `(${cleanCodes.slice(0, 15).map((c) => `"${c}"`).join(' OR ')}) newer_than:120d`;
-      for (const id of await this.listMessageIds(token, codeQuery, 30)) {
+    if (options.customQuery?.trim()) {
+      const q = `${options.customQuery.trim()} -in:spam -in:trash`;
+      for (const id of await this.listMessageIds(token, q, maxResults)) {
         idSet.add(id);
+      }
+    } else {
+      // Query 1: Dedicated inbox scan — pulls inbox messages WITHOUT excluding Promotions/Updates
+      const inboxQuery = `in:inbox ${timeClause} -in:spam -in:trash`.replace(/\s+/g, ' ').trim();
+      for (const id of await this.listMessageIds(token, inboxQuery, maxResults)) {
+        idSet.add(id);
+      }
+
+      // Query 2: Broad keyword scan (also catches archived travel, folio, and receipt mail)
+      const travelQuery =
+        `(flight OR airline OR hotel OR "rental car" OR reservation OR itinerary OR "schedule change" OR "confirmation" OR cancelled OR canceled OR folio OR invoice OR receipt OR "stay receipt" OR "rental receipt" OR billing OR doordash OR "uber eats" OR grubhub OR toasttab OR squareup OR clover OR spoton OR "order confirmation" OR uber OR lyft OR parking) ${timeClause} -in:spam -in:trash`
+          .replace(/\s+/g, ' ')
+          .trim();
+      for (const id of await this.listMessageIds(token, travelQuery, maxResults)) {
+        idSet.add(id);
+      }
+
+      // Query 3: Dedicated PDF & image attachment scan (catches older/archived receipts even without keywords!)
+      const attachmentQuery =
+        `has:attachment (filename:pdf OR filename:jpg OR filename:jpeg OR filename:png) ${timeClause} -in:spam -in:trash`
+          .replace(/\s+/g, ' ')
+          .trim();
+      for (const id of await this.listMessageIds(token, attachmentQuery, maxResults)) {
+        idSet.add(id);
+      }
+
+      // Query 4: Active PNR / confirmation code targeted re-check (always looks back 365d)
+      const cleanCodes = options.activeConfirmationCodes
+        .map(normalizeCode)
+        .filter((c) => c.length >= 5 && !c.startsWith('MANUAL'));
+
+      if (cleanCodes.length > 0) {
+        const codeQuery = `(${cleanCodes.slice(0, 15).map((c) => `"${c}"`).join(' OR ')}) newer_than:365d`;
+        for (const id of await this.listMessageIds(token, codeQuery, 30)) {
+          idSet.add(id);
+        }
       }
     }
 
@@ -360,7 +393,12 @@ export interface EmailSyncRunSummary {
 
 export async function runEmailSyncAndReconcile(
   provider: EmailProvider,
-  options: { forceReprocess?: boolean; database?: SiteTracDB } = {},
+  options: {
+    forceReprocess?: boolean;
+    lookbackDays?: GmailLookbackDays;
+    customQuery?: string;
+    database?: SiteTracDB;
+  } = {},
 ): Promise<EmailSyncRunSummary> {
   const database = options.database ?? db;
   const settings = await getSettings(database);
@@ -372,6 +410,8 @@ export async function runEmailSyncAndReconcile(
   const messages = await provider.fetchCandidateMessages({
     sinceIso: settings.lastGmailSyncAt,
     activeConfirmationCodes: activeCodes,
+    lookbackDays: options.lookbackDays,
+    customQuery: options.customQuery,
   });
 
   const summary: EmailSyncRunSummary = {
@@ -387,9 +427,14 @@ export async function runEmailSyncAndReconcile(
   };
 
   for (const msg of messages) {
-    if (!options.forceReprocess) {
+    const shouldForce = Boolean(options.forceReprocess || options.customQuery?.trim());
+    if (!shouldForce) {
       const seen = await database.processedEmails.get(msg.id);
-      if (seen) {
+      // If a previously-ignored email actually carries a PDF/image attachment, re-scan it now
+      // so receipts missed before attachment support are automatically recovered!
+      const retryIgnoredWithAttachment =
+        seen?.outcome === 'ignored' && Boolean(msg.attachments && msg.attachments.length > 0);
+      if (seen && !retryIgnoredWithAttachment) {
         summary.skippedAlreadyProcessed++;
         continue;
       }

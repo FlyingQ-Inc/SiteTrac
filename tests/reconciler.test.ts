@@ -12,6 +12,10 @@ import {
   convertBookingToExpense,
   reconcileParsedBookingEvent,
 } from '../src/services/reconciler';
+import {
+  runEmailSyncAndReconcile,
+  type EmailProvider,
+} from '../src/services/email/emailProvider';
 import { loadSampleWorkTravelData, removeDemoSites } from '../src/services/seedDemoData';
 import {
   computeSiteFinancials,
@@ -553,5 +557,54 @@ describe('SiteTrac parser & reconciliation engine', () => {
 
     const activeBookings = (await testDb.bookings.toArray()).filter((b) => !b.deletedAt);
     expect(activeBookings).toHaveLength(0);
+  });
+
+  it('re-processes previously ignored older emails when they carry a PDF or image receipt attachment', async () => {
+    await testDb.processedEmails.put({
+      emailId: 'old_receipt_1',
+      provider: 'gmail',
+      subject: 'Invoice 1044',
+      from: 'billing@acmehardware.example',
+      receivedAt: '2026-06-15T12:00:00Z',
+      outcome: 'ignored',
+      summary: 'Previously ignored before PDF attachment support',
+      processedAt: '2026-11-30T12:00:00Z',
+    });
+
+    const pdfBlob = new Blob(['%PDF-1.4 older receipt'], { type: 'application/pdf' });
+    const mockProvider: EmailProvider = {
+      id: 'gmail',
+      displayName: 'Gmail',
+      isConfigured: async () => true,
+      fetchCandidateMessages: async () => [
+        {
+          id: 'old_receipt_1',
+          subject: 'Invoice 1044',
+          from: 'Acme Hardware <billing@acmehardware.example>',
+          receivedAt: '2026-06-15T12:00:00Z',
+          textBody: 'Please see attached receipt. Total: $84.50',
+          attachments: [
+            {
+              filename: 'receipt_1044.pdf',
+              mimeType: 'application/pdf',
+              blob: pdfBlob,
+            },
+          ],
+        },
+      ],
+    };
+
+    const summary = await runEmailSyncAndReconcile(mockProvider, {
+      lookbackDays: 'all',
+      database: testDb,
+    });
+
+    expect(summary.skippedAlreadyProcessed).toBe(0);
+    expect(summary.expensesLogged).toBe(1);
+
+    const expenses = await testDb.expenses.toArray();
+    expect(expenses).toHaveLength(1);
+    expect(expenses[0].amount).toBe(84.5);
+    expect(expenses[0].receiptDocumentId).toBeTruthy();
   });
 });

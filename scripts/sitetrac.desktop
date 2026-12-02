@@ -1,7 +1,7 @@
 [Desktop Entry]
 Version=1.0
 Name=SiteTrac
-Comment=Work Travel Itinerary, Cancellation Reconciliation & Job Expense Tracker
+Comment=Local-first Project Tracking, Costs, PDF Folios & Travel Itinerary
 Exec=/home/gryngo/Projects/SiteTrac/scripts/sitetrac-desktop.sh
 Icon=/home/gryngo/Projects/SiteTrac/public/icon-192.svg
 Terminal=false
