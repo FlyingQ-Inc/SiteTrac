@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
-  Activity,
   AlertTriangle,
   Briefcase,
   ChevronDown,
@@ -24,7 +23,6 @@ import { ReceiptsInboxView } from './components/ReceiptsInboxView';
 import { SettingsView } from './components/SettingsView';
 import { SiteDetailView } from './components/SiteDetailView';
 import { SiteModal } from './components/SiteModal';
-import { TestResultsView } from './components/TestResultsView';
 import { GmailProvider, runEmailSyncAndReconcile } from './services/email/emailProvider';
 import { syncBookingToGoogleCalendar } from './services/google/calendarSync';
 import { getGoogleSessionInfo } from './services/google/googleAuth';
@@ -39,7 +37,7 @@ import {
   type SiteTrip,
 } from './types/models';
 
-type NavView = 'sites' | 'tests' | 'sync' | 'review' | 'settings';
+type NavView = 'sites' | 'sync' | 'review' | 'settings';
 
 export const App: React.FC = () => {
   const [nav, setNav] = useState<NavView>('sites');
@@ -196,13 +194,12 @@ export const App: React.FC = () => {
         <nav className="space-y-1 p-3">
           {(
             [
-              ['sites', 'Work Sites', Briefcase, 0, false],
-              ['tests', 'Test Results', Activity, 0, true],
-              ['review', 'Receipts Inbox', Inbox, pendingReviews.length, false],
-              ['sync', 'Gmail Sync & Import', Mail, 0, false],
-              ['settings', 'Settings & Drive Sync', Settings, 0, false],
+              ['sites', 'Work Sites', Briefcase, 0],
+              ['review', 'Receipts Inbox', Inbox, pendingReviews.length],
+              ['sync', 'Gmail Sync & Import', Mail, 0],
+              ['settings', 'Settings & Drive Sync', Settings, 0],
             ] as const
-          ).map(([id, label, Icon, badge, isExp]) => (
+          ).map(([id, label, Icon, badge]) => (
             <button
               key={id}
               onClick={() => setNav(id)}
@@ -216,15 +213,11 @@ export const App: React.FC = () => {
                 <Icon className="h-4 w-4" />
                 {label}
               </span>
-              {badge > 0 ? (
+              {badge > 0 && (
                 <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-slate-950">
                   {badge}
                 </span>
-              ) : isExp ? (
-                <span className="rounded-full border border-violet-500/40 bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-violet-300">
-                  Exp
-                </span>
-              ) : null}
+              )}
             </button>
           ))}
         </nav>
@@ -621,9 +614,6 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* EXPERIMENTAL: TEST RESULTS VIEW */}
-          {nav === 'tests' && <TestResultsView />}
-
           {/* GMAIL SYNC & IMPORT VIEW */}
           {nav === 'sync' && (
             <EmailImportView
@@ -653,11 +643,10 @@ export const App: React.FC = () => {
         </div>
 
         {/* ==================== MOBILE BOTTOM NAV (Android) ==================== */}
-        <nav className="no-print grid grid-cols-5 border-t border-slate-800 bg-slate-900/95 pb-safe lg:hidden">
+        <nav className="no-print grid grid-cols-4 border-t border-slate-800 bg-slate-900/95 pb-safe lg:hidden">
           {(
             [
               ['sites', 'Sites', Briefcase, 0],
-              ['tests', 'Tests', Activity, 0],
               ['review', 'Receipts', Inbox, pendingReviews.length],
               ['sync', 'Sync', Mail, 0],
               ['settings', 'Settings', Settings, 0],

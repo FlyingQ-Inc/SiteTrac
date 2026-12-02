@@ -4,20 +4,10 @@ import type {
   BookingRevision,
   DocumentRecord,
   Expense,
-  FiberTestEntry,
   SiteTrip,
-  TestCustomer,
-  TestSite,
 } from '../../types/models';
 
-export type SyncEntityCollection =
-  | 'siteTrips'
-  | 'bookings'
-  | 'expenses'
-  | 'documents'
-  | 'testCustomers'
-  | 'testSites'
-  | 'fiberTestEntries';
+export type SyncEntityCollection = 'siteTrips' | 'bookings' | 'expenses' | 'documents';
 
 export interface SyncRecordEnvelope<T = unknown> {
   schemaVersion: 1;
@@ -162,39 +152,6 @@ export async function runBidirectionalSync(
         await database.documents.put(winner);
         pulledRecords++;
       }
-    } else if (env.collection === 'testCustomers') {
-      const local = await database.testCustomers.get(env.id);
-      const { winner, changedLocal } = mergeEntityRecord(
-        'testCustomers',
-        local,
-        env.record as TestCustomer,
-      );
-      if (changedLocal) {
-        await database.testCustomers.put(winner);
-        pulledRecords++;
-      }
-    } else if (env.collection === 'testSites') {
-      const local = await database.testSites.get(env.id);
-      const { winner, changedLocal } = mergeEntityRecord(
-        'testSites',
-        local,
-        env.record as TestSite,
-      );
-      if (changedLocal) {
-        await database.testSites.put(winner);
-        pulledRecords++;
-      }
-    } else if (env.collection === 'fiberTestEntries') {
-      const local = await database.fiberTestEntries.get(env.id);
-      const { winner, changedLocal } = mergeEntityRecord(
-        'fiberTestEntries',
-        local,
-        env.record as FiberTestEntry,
-      );
-      if (changedLocal) {
-        await database.fiberTestEntries.put(winner);
-        pulledRecords++;
-      }
     }
   }
 
@@ -207,9 +164,6 @@ export async function runBidirectionalSync(
     { name: 'bookings', rows: await database.bookings.toArray() },
     { name: 'expenses', rows: await database.expenses.toArray() },
     { name: 'documents', rows: await database.documents.toArray() },
-    { name: 'testCustomers', rows: await database.testCustomers.toArray() },
-    { name: 'testSites', rows: await database.testSites.toArray() },
-    { name: 'fiberTestEntries', rows: await database.fiberTestEntries.toArray() },
   ];
 
   for (const col of collections) {
