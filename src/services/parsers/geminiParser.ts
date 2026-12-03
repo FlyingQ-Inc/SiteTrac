@@ -334,3 +334,115 @@ ${noteText.slice(0, 12000)}`;
   const rawItems = Array.isArray(json?.items) ? json.items : [];
   return rawItems.map((item) => ParsedExpenseSchema.parse(item));
 }
+
+export interface GeminiVoiceCommandResult {
+  transcript: string;
+  intent:
+    | 'navigate'
+    | 'search'
+    | 'log_expense'
+    | 'add_checklist'
+    | 'add_note'
+    | 'toggle_theme'
+    | 'unknown';
+  navTarget?: 'projects' | 'review' | 'sync' | 'settings' | 'project';
+  projectHint?: string;
+  projectTab?: 'expenses' | 'documents' | 'notes' | 'itinerary';
+  searchQuery?: string;
+  checklistText?: string;
+  noteText?: string;
+  themeMode?: 'dark' | 'light';
+  expense?: ParsedExpense;
+  summary?: string;
+}
+
+/**
+ * Classifies a spoken voice clip (or transcript) into an in-app navigation, search,
+ * quick project action, or structured expense entry using Gemini Flash.
+ */
+export async function parseVoiceCommandWithGemini(
+  input: { audioBlob?: Blob; text?: string },
+  context: {
+    projectNames: string[];
+    activeProjectName?: string;
+  },
+  settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
+): Promise<GeminiVoiceCommandResult> {
+  const today = new Date().toISOString().slice(0, 10);
+  const prompt = `You are the voice command & expense assistant inside SiteTrac (a project tracking, cost/receipt ledger, and travel itinerary app).
+Today's date is ${today}.
+Currently open project: ${context.activeProjectName || '(none — on top-level screen)'}.
+Available projects: ${context.projectNames.join(', ') || '(none)'}.
+
+Listen to the user's audio (or read the text) and return ONLY valid JSON matching this schema:
+{
+  "transcript": string (clean verbatim transcription of what the user said),
+  "intent": "navigate" | "search" | "log_expense" | "add_checklist" | "add_note" | "toggle_theme" | "unknown",
+  "navTarget": "projects" | "review" | "sync" | "settings" | "project" (when intent="navigate"),
+  "projectHint": string (optional — closest matching project name from Available projects if mentioned),
+  "projectTab": "expenses" | "documents" | "notes" | "itinerary" (optional — when navigating to a tab like costs/expenses, docs/files/excel, notes/checklist, or travel/itinerary/flights/hotels),
+  "searchQuery": string (when intent="search" — the clean search phrase without "search for" / "find"),
+  "checklistText": string (when intent="add_checklist" — the task text),
+  "noteText": string (when intent="add_note" — the note text to append),
+  "themeMode": "dark" | "light" (when intent="toggle_theme"),
+  "expense": {
+    "vendor": string,
+    "date": "YYYY-MM-DD",
+    "amount": number (positive),
+    "tax": number (optional),
+    "currency": "USD",
+    "category": "airfare" | "lodging" | "rental_car" | "meals" | "fuel_parking" | "ground_transport" | "mileage" | "per_diem" | "supplies" | "other",
+    "entryType": "charge" | "refund" | "travel_credit" | "change_fee" | "cancellation_fee",
+    "siteHint": string (optional — match closest from Available projects),
+    "notes": string (optional)
+  } (REQUIRED when intent="log_expense"),
+  "summary": string (short friendly confirmation of what was understood)
+}
+
+ROUTING RULES:
+- If the user mentions a dollar amount / cost / receipt / mileage / per-diem purchase (e.g. "fifty-two dollars for gas at Shell", "spent 38 bucks at Roadhouse", "log 45 dollars parking"), choose intent="log_expense".
+- If the user asks to open/go to/show a screen, project, or tab (e.g. "open Midland", "go to travel", "show receipts inbox", "open email sync", "settings", "go home"), choose intent="navigate".
+- If the user asks to search/find/look up anything (e.g. "search for Marriott", "find Delta", "where is the Home Depot receipt"), choose intent="search".
+- If the user asks to add a task / checklist / todo item, choose intent="add_checklist".
+- If the user asks to add/save a note (e.g. "add note gate code is 4812"), choose intent="add_note".
+- If the user asks for light mode / dark mode / switch theme, choose intent="toggle_theme".
+${input.text ? `\nUSER TEXT:\n${input.text}` : ''}`;
+
+  const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+  if (input.audioBlob) {
+    parts.push({
+      inlineData: {
+        mimeType: input.audioBlob.type || 'audio/webm',
+        data: await blobToBase64(input.audioBlob),
+      },
+    });
+  }
+
+  const raw = stripNulls(await callGeminiJson(parts, settings)) as Record<string, unknown>;
+  const intent = (
+    ['navigate', 'search', 'log_expense', 'add_checklist', 'add_note', 'toggle_theme', 'unknown'].includes(
+      String(raw.intent),
+    )
+      ? raw.intent
+      : 'unknown'
+  ) as GeminiVoiceCommandResult['intent'];
+
+  let parsedExpense: ParsedExpense | undefined;
+  if (intent === 'log_expense' && raw.expense) {
+    parsedExpense = ParsedExpenseSchema.parse(raw.expense);
+  }
+
+  return {
+    transcript: typeof raw.transcript === 'string' ? raw.transcript : input.text || '',
+    intent,
+    navTarget: raw.navTarget as GeminiVoiceCommandResult['navTarget'],
+    projectHint: typeof raw.projectHint === 'string' ? raw.projectHint : undefined,
+    projectTab: raw.projectTab as GeminiVoiceCommandResult['projectTab'],
+    searchQuery: typeof raw.searchQuery === 'string' ? raw.searchQuery : undefined,
+    checklistText: typeof raw.checklistText === 'string' ? raw.checklistText : undefined,
+    noteText: typeof raw.noteText === 'string' ? raw.noteText : undefined,
+    themeMode: raw.themeMode === 'light' || raw.themeMode === 'dark' ? raw.themeMode : undefined,
+    expense: parsedExpense,
+    summary: typeof raw.summary === 'string' ? raw.summary : undefined,
+  };
+}

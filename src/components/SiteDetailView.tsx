@@ -125,11 +125,12 @@ const DocImageThumb: React.FC<{ sha256: string; alt: string; onClick: () => void
 interface SiteDetailViewProps {
   siteTrip: SiteTrip;
   allSiteNames: string[];
+  requestedTab?: { tab: DetailTab; seq: number };
   onBack?: () => void;
   onDeleted: () => void;
 }
 
-type DetailTab = 'itinerary' | 'expenses' | 'documents' | 'notes';
+export type DetailTab = 'itinerary' | 'expenses' | 'documents' | 'notes';
 
 function fmtDateTime(iso: string): string {
   const d = new Date(iso);
@@ -154,10 +155,17 @@ function fmtMoney(n: number): string {
 export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   siteTrip,
   allSiteNames,
+  requestedTab,
   onBack,
   onDeleted,
 }) => {
-  const [tab, setTab] = useState<DetailTab>('expenses');
+  const [tab, setTab] = useState<DetailTab>(requestedTab?.tab ?? 'expenses');
+
+  React.useEffect(() => {
+    if (requestedTab) {
+      setTab(requestedTab.tab);
+    }
+  }, [requestedTab?.seq, requestedTab?.tab]);
   const [showBookingModal, setShowBookingModal] = useState(false);
   const [editingBooking, setEditingBooking] = useState<Booking | undefined>(undefined);
   const [showEditSite, setShowEditSite] = useState(false);

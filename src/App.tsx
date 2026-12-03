@@ -22,9 +22,10 @@ import {
 } from 'lucide-react';
 import { createId, db, moveExpensesToSiteDb, nowIso } from './db/database';
 import { EmailImportView } from './components/EmailImportView';
+import { FloatingVoiceButton } from './components/FloatingVoiceButton';
 import { ReceiptsInboxView } from './components/ReceiptsInboxView';
 import { SettingsView } from './components/SettingsView';
-import { SiteDetailView } from './components/SiteDetailView';
+import { SiteDetailView, type DetailTab } from './components/SiteDetailView';
 import { SiteModal } from './components/SiteModal';
 import { SiteTracLogo } from './components/SiteTracLogo';
 import { getGoogleSessionInfo, subscribeGoogleAuth } from './services/google/googleAuth';
@@ -57,6 +58,9 @@ type NavView = 'sites' | 'sync' | 'review' | 'settings';
 export const App: React.FC = () => {
   const [nav, setNav] = useState<NavView>('sites');
   const [selectedSiteId, setSelectedSiteId] = useState<string | null>(null);
+  const [requestedTab, setRequestedTab] = useState<{ tab: DetailTab; seq: number } | undefined>(
+    undefined,
+  );
   const [search, setSearch] = useState('');
   const [showNewSite, setShowNewSite] = useState(false);
   const [isOnline, setIsOnline] = useState(
@@ -469,6 +473,7 @@ export const App: React.FC = () => {
             <SiteDetailView
               siteTrip={selectedSite}
               allSiteNames={allSiteNames}
+              requestedTab={requestedTab}
               onBack={() => setSelectedSiteId(null)}
               onDeleted={() => setSelectedSiteId(null)}
             />
@@ -962,6 +967,26 @@ export const App: React.FC = () => {
           }}
         />
       )}
+
+      {/* Global Floating Voice Assistant (Navigation, Search, Quick Actions & Voice Costs) */}
+      <FloatingVoiceButton
+        projects={visibleSites}
+        allExpenses={allExpenses}
+        allDocuments={allDocuments}
+        allBookings={allBookings}
+        activeProjectId={nav === 'sites' ? selectedSiteId : null}
+        onNavigateView={(view) => {
+          if (view === 'sites') setSelectedSiteId(null);
+          setNav(view);
+        }}
+        onOpenProject={(projectId, tab) => {
+          setSelectedSiteId(projectId);
+          setNav('sites');
+          if (tab) {
+            setRequestedTab((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
+          }
+        }}
+      />
     </div>
   );
 };

@@ -428,7 +428,7 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
           siteTripId={UNCLASSIFIED_SITE_ID}
           siteNames={realSites.map((s) => s.siteName)}
           sites={realSites}
-          title="Quick-Add Receipt to Inbox (Text, Photo / PDF, Voice, Mileage, Per-Diem)"
+          title="Quick-Add Receipt to Inbox (Text, Photo / PDF, Mileage, Per-Diem)"
         />
       </section>
 

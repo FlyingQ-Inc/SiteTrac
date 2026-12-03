@@ -5,9 +5,7 @@ import {
   Car,
   Check,
   Loader2,
-  Mic,
   Sparkles,
-  Square,
   Type,
 } from 'lucide-react';
 import { createId, db, getSettings, nowIso, saveDocumentWithBlob } from '../db/database';
@@ -34,16 +32,6 @@ interface ExpenseCapturePanelProps {
   title?: string;
 }
 
-interface SpeechRecognitionLike {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
-  onerror: ((ev: { error: string }) => void) | null;
-  start(): void;
-  stop(): void;
-}
-
 export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
   siteTripId,
   siteNames,
@@ -51,7 +39,7 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
   projectEndDate,
   title = 'Log Project Cost',
 }) => {
-  const [mode, setMode] = useState<'text' | 'image' | 'voice' | 'mileage' | 'per_diem'>('text');
+  const [mode, setMode] = useState<'text' | 'image' | 'mileage' | 'per_diem'>('text');
   const [quickText, setQuickText] = useState('');
   const [parsing, setParsing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -70,13 +58,6 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
   })();
   const [perDiemDays, setPerDiemDays] = useState(String(defaultProjectDays));
   const [perDiemRate, setPerDiemRate] = useState('79');
-
-  // Voice recording state
-  const [recording, setRecording] = useState(false);
-  const [liveTranscript, setLiveTranscript] = useState('');
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<BlobPart[]>([]);
-  const speechRef = useRef<SpeechRecognitionLike | null>(null);
 
   // Draft structured form (populated by AI/rules OR typed directly)
   const [vendor, setVendor] = useState('');
@@ -188,100 +169,6 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
     }
   };
 
-  const startVoiceCapture = async () => {
-    setErrorMsg(null);
-    setStatusMsg(null);
-    setLiveTranscript('');
-    chunksRef.current = [];
-
-    // Start browser speech recognition in parallel if available (gives instant offline transcript!)
-    const w = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecognitionLike;
-      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-    };
-    const SpeechCtor = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (SpeechCtor) {
-      try {
-        const rec = new SpeechCtor();
-        rec.continuous = true;
-        rec.interimResults = true;
-        rec.lang = 'en-US';
-        rec.onresult = (ev) => {
-          let full = '';
-          for (let i = 0; i < ev.results.length; i++) {
-            full += ev.results[i][0].transcript + ' ';
-          }
-          setLiveTranscript(full.trim());
-        };
-        rec.onerror = () => {
-          // Ignore; MediaRecorder audio blob handles Gemini transcription
-        };
-        rec.start();
-        speechRef.current = rec;
-      } catch {
-        speechRef.current = null;
-      }
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mr = new MediaRecorder(stream);
-      mr.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunksRef.current.push(ev.data);
-      };
-      mr.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const audioBlob = new Blob(chunksRef.current, {
-          type: mr.mimeType || 'audio/webm',
-        });
-        setParsing(true);
-        try {
-          const settings = await getSettings();
-          const res = await parseExpenseHybrid(
-            {
-              audioBlob: audioBlob.size > 0 ? audioBlob : undefined,
-              text: liveTranscript || undefined,
-            },
-            siteNames,
-            settings,
-          );
-          applyParsed(
-            res.expense,
-            'voice',
-            res.engine === 'gemini' ? 'Gemini Voice' : 'Speech Transcript',
-            res.warning,
-          );
-        } catch (err) {
-          setErrorMsg(err instanceof Error ? err.message : 'Voice parsing failed');
-        } finally {
-          setParsing(false);
-        }
-      };
-      recorderRef.current = mr;
-      mr.start();
-      setRecording(true);
-    } catch (err) {
-      speechRef.current?.stop();
-      setErrorMsg(
-        err instanceof Error
-          ? `Microphone unavailable: ${err.message}`
-          : 'Microphone access denied.',
-      );
-    }
-  };
-
-  const stopVoiceCapture = () => {
-    setRecording(false);
-    try {
-      speechRef.current?.stop();
-    } catch {
-      // Ignore
-    }
-    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-      recorderRef.current.stop();
-    }
-  };
-
   const saveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     const amt = Number.parseFloat(amount);
@@ -329,7 +216,6 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
     setTax('');
     setNotes('');
     setQuickText('');
-    setLiveTranscript('');
     setMilesInput('');
     setMileageRoute('');
     setMileageMeta(undefined);
@@ -396,7 +282,6 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
             [
               ['text', 'Text', Type],
               ['image', 'Photo / PDF', Camera],
-              ['voice', 'Voice', Mic],
               ['mileage', 'Mileage', Car],
               ['per_diem', 'Per-Diem', CalendarDays],
             ] as const
@@ -475,39 +360,6 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
           </p>
           {receiptPreviewName && (
             <p className="mt-1 text-xs text-emerald-400">Attached: {receiptPreviewName}</p>
-          )}
-        </div>
-      )}
-
-      {mode === 'voice' && (
-        <div className="mb-4 rounded-xl border border-slate-800 bg-slate-950/70 p-4 text-center">
-          {!recording ? (
-            <button
-              type="button"
-              disabled={parsing}
-              onClick={() => void startVoiceCapture()}
-              className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-500 disabled:opacity-50"
-            >
-              {parsing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mic className="h-4 w-4" />}
-              {parsing ? 'Extracting Expense…' : 'Start Voice Expense'}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={stopVoiceCapture}
-              className="inline-flex animate-pulse items-center gap-2 rounded-xl bg-rose-500 px-4 py-2 text-sm font-medium text-white"
-            >
-              <Square className="h-4 w-4 fill-current" />
-              Stop & Parse Recording
-            </button>
-          )}
-          <p className="mt-2 text-xs text-slate-400">
-            Say e.g. “Fifty-two dollars for rental car gas at Shell”
-          </p>
-          {liveTranscript && (
-            <p className="mt-2 rounded-lg bg-slate-900 px-3 py-1.5 text-xs italic text-sky-300">
-              “{liveTranscript}”
-            </p>
           )}
         </div>
       )}
