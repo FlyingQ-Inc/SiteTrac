@@ -2,7 +2,14 @@ node_modules
 dist
 .DS_Store
 *.log
-android/
+*.jks
+*.keystore
+android/keystore.properties
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/public/
 .env
 .env.local
 tsconfig.tsbuildinfo

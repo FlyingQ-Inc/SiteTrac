@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">SiteTrac</string>
+    <string name="title_activity_main">SiteTrac</string>
+    <string name="package_name">com.sitetrac.app</string>
+    <string name="custom_url_scheme">com.sitetrac.app</string>
+</resources>

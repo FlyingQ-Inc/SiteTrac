@@ -566,10 +566,10 @@ export const SettingsView: React.FC = () => {
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
             />
             <datalist id="gemini-models">
+              <option value="gemini-3.5-flash-lite" />
               <option value="gemini-3.8-flash" />
               <option value="gemini-3.8-flash-lite" />
               <option value="gemini-3.8-pro" />
-              <option value="gemini-2.5-flash" />
             </datalist>
           </div>
         </div>

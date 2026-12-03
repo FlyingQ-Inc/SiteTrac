@@ -158,6 +158,38 @@ export async function signOutSupabase(): Promise<void> {
   if (error) throw new Error(error.message);
 }
 
+/**
+ * Permanently deletes the signed-in user's SiteTrac Cloud account, Postgres rows,
+ * and private receipt storage files via the `delete-account` Edge Function.
+ */
+export async function deleteMyCloudAccount(): Promise<void> {
+  const { url, anonKey } = getSupabaseConfig();
+  if (!url || !anonKey) {
+    throw new Error('Supabase Cloud is not configured.');
+  }
+  const token = await getSupabaseAccessToken();
+  if (!token) {
+    throw new Error('Sign in to SiteTrac Cloud before deleting your account.');
+  }
+
+  const res = await fetch(`${url}/functions/v1/delete-account`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: anonKey,
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ confirm: 'DELETE' }),
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as { deleted?: boolean; error?: string };
+  if (!res.ok || !payload.deleted) {
+    throw new Error(payload.error || `Account deletion failed (${res.status}).`);
+  }
+
+  await signOutSupabase().catch(() => {});
+}
+
 export function onSupabaseAuthChange(
   listener: (session: Session | null) => void,
 ): () => void {

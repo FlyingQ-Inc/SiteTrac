@@ -92,12 +92,15 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.0-flash', 'gemini-2.5-flash-lite'];
+
 async function callUpstreamGemini(
   parts: Array<Record<string, unknown>>,
   maxOutputTokens: number,
   apiKey: string,
   model: string,
-): Promise<{ parsed: unknown; outputTokens: number }> {
+): Promise<{ parsed: unknown; outputTokens: number; usedModel: string }> {
   const payload = {
     systemInstruction: {
       parts: [{ text: STRICT_SYSTEM_INSTRUCTION }],
@@ -120,19 +123,31 @@ async function callUpstreamGemini(
       body: JSON.stringify(payload),
     });
 
-  let res = await post(`${GEMINI_BASE}/${encodeURIComponent(model)}:generateContent`);
-  if (
-    !res.ok &&
-    apiKey.startsWith('AQ.') &&
-    (res.status === 400 || res.status === 401 || res.status === 402 || res.status === 403)
-  ) {
-    const vertexRes = await post(`${VERTEX_EXPRESS_BASE}/${encodeURIComponent(model)}:generateContent`);
-    if (vertexRes.ok) res = vertexRes;
+  const modelsToTry = Array.from(new Set([model, ...FALLBACK_GEMINI_MODELS]));
+  let res: Response | null = null;
+  let usedModel = model;
+
+  for (const candidate of modelsToTry) {
+    usedModel = candidate;
+    res = await post(`${GEMINI_BASE}/${encodeURIComponent(candidate)}:generateContent`);
+    if (
+      !res.ok &&
+      apiKey.startsWith('AQ.') &&
+      (res.status === 400 || res.status === 401 || res.status === 402 || res.status === 403)
+    ) {
+      const vertexRes = await post(
+        `${VERTEX_EXPRESS_BASE}/${encodeURIComponent(candidate)}:generateContent`,
+      );
+      if (vertexRes.ok) res = vertexRes;
+    }
+    if (res.ok || res.status !== 404) {
+      break;
+    }
   }
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Upstream AI error (${res.status}): ${errText.slice(0, 180)}`);
+  if (!res || !res.ok) {
+    const errText = res ? await res.text().catch(() => '') : 'No response';
+    throw new Error(`Upstream AI error (${res?.status ?? 500}): ${errText.slice(0, 220)}`);
   }
 
   const data = (await res.json()) as {
@@ -153,6 +168,7 @@ async function callUpstreamGemini(
   return {
     parsed: JSON.parse(cleaned),
     outputTokens: data.usageMetadata?.candidatesTokenCount ?? Math.ceil(cleaned.length / 4),
+    usedModel,
   };
 }
 
@@ -417,7 +433,7 @@ Deno.serve(async (req: Request) => {
     const supabaseUrl = Deno.env.get('SUPABASE_URL');
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
     const geminiApiKey = Deno.env.get('GEMINI_API_KEY');
-    const geminiModel = Deno.env.get('GEMINI_MODEL') || 'gemini-2.5-flash';
+    const geminiModel = Deno.env.get('GEMINI_MODEL') || DEFAULT_GEMINI_MODEL;
 
     if (!supabaseUrl || !supabaseServiceKey) {
       return jsonResponse({ error: 'Server configuration incomplete.' }, 500);
@@ -539,7 +555,7 @@ Deno.serve(async (req: Request) => {
     // 5. Build prompt server-side and call Gemini with hard maxOutputTokens
     const { parts, inputBytes } = buildPartsForTask(body);
     const maxOutputTokens = LIMITS.maxOutputTokens[body.task];
-    const { parsed, outputTokens } = await callUpstreamGemini(
+    const { parsed, outputTokens, usedModel } = await callUpstreamGemini(
       parts,
       maxOutputTokens,
       geminiApiKey,
@@ -569,7 +585,7 @@ Deno.serve(async (req: Request) => {
     await admin.from('ai_usage_logs').insert({
       user_id: userId,
       task: body.task,
-      model: geminiModel,
+      model: usedModel,
       input_bytes: inputBytes,
       output_tokens: outputTokens,
       blocked,
@@ -577,7 +593,7 @@ Deno.serve(async (req: Request) => {
 
     return jsonResponse({
       result: finalResult,
-      model: geminiModel,
+      model: usedModel,
       quota: {
         monthlyUsed: (monthCount ?? 0) + (blocked ? 0 : 1),
         monthlyLimit,

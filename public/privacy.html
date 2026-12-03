@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SiteTrac Privacy Policy</title>
+    <style>
+      :root { color-scheme: dark; }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: #111215;
+        color: #e5e7eb;
+        line-height: 1.65;
+      }
+      main { max-width: 780px; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+      h1 { color: #ffffff; font-size: 1.9rem; margin-bottom: 0.25rem; }
+      h2 { color: #5eead4; font-size: 1.15rem; margin-top: 2rem; }
+      p, li { color: #cbd5e1; font-size: 0.96rem; }
+      a { color: #38bdf8; }
+      .meta { color: #94a3b8; font-size: 0.85rem; margin-bottom: 1.75rem; }
+      .card {
+        background: #1a1c22;
+        border: 1px solid #2a2e38;
+        border-radius: 12px;
+        padding: 1rem 1.25rem;
+        margin: 1.25rem 0;
+      }
+      footer { margin-top: 3rem; padding-top: 1.25rem; border-top: 1px solid #2a2e38; font-size: 0.85rem; color: #94a3b8; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>SiteTrac Privacy Policy</h1>
+      <div class="meta">Effective Date: December 2, 2026 &middot; Publisher: FlyingQ Inc.</div>
+
+      <div class="card">
+        <strong>Short version:</strong> SiteTrac is a local-first project, receipt, and work-travel
+        tracker. Your data is never sold, never used for advertising, and never shared with third
+        parties except the cloud infrastructure you explicitly use to sync or parse receipts.
+      </div>
+
+      <h2>1. Data We Collect &amp; How It Is Used</h2>
+      <ul>
+        <li>
+          <strong>Local-First Device Data:</strong> Projects, expenses, travel itineraries, field
+          notes, checklists, and receipt photos/PDFs are stored locally on your device in IndexedDB
+          so the app works offline.
+        </li>
+        <li>
+          <strong>SiteTrac Cloud Account (Optional):</strong> If you sign in to SiteTrac Cloud, we
+          store your email address (for authentication) and synchronize your projects, expenses,
+          bookings, and uploaded receipt/folio files in Supabase Postgres and private Supabase
+          Storage, strictly isolated to your account using Row-Level Security (RLS).
+        </li>
+        <li>
+          <strong>Voice &amp; Receipt AI Parsing:</strong> When you record a voice command (capped
+          at 30 seconds) or upload a receipt photo/PDF for extraction, that clip or image is sent
+          over HTTPS to our server-side AI proxy (or your own Gemini API key if configured locally)
+          solely to extract structured JSON fields (vendor, amount, date, category, or in-app
+          command). We do not permanently store raw voice audio clips on our servers.
+        </li>
+        <li>
+          <strong>Optional Email &amp; Calendar Integrations:</strong> If you choose to connect
+          Google (Gmail, Google Drive, Google Calendar) or Microsoft 365 (Outlook), OAuth tokens
+          are used exclusively to read travel/receipt emails you request to sync, update your
+          travel calendar, or back up your data to your own Google Drive.
+        </li>
+      </ul>
+
+      <h2>2. Permissions Used on Android</h2>
+      <ul>
+        <li><strong>Microphone (<code>RECORD_AUDIO</code>):</strong> Used only while you actively tap the Voice Assistant button to dictate a command or expense.</li>
+        <li><strong>Camera / Photo &amp; File Picker:</strong> Used only when you choose to attach or scan a receipt photo, PDF folio, or CSV/Excel file.</li>
+        <li><strong>Internet:</strong> Used for optional cloud synchronization, email/calendar sync, and AI receipt/voice parsing.</li>
+      </ul>
+
+      <h2>3. Data Security &amp; Encryption</h2>
+      <p>
+        All network communications use HTTPS/TLS encryption in transit. Cloud database tables and
+        private receipt storage buckets enforce per-user Row-Level Security so only your
+        authenticated session can access your records. Server-side AI requests enforce strict input
+        limits, output token caps, and per-user rate quotas.
+      </p>
+
+      <h2>4. Data Retention &amp; Account Deletion</h2>
+      <p>
+        Cloud data is retained only while your SiteTrac Cloud account remains active. You can
+        permanently delete your SiteTrac Cloud account and all associated cloud database records
+        and receipt files at any time directly inside the app under
+        <strong>Settings &amp; Auto-Sync &rarr; SiteTrac Cloud &rarr; Delete Cloud Account</strong>.
+        Full instructions are also available at our
+        <a href="./delete-account.html">Account Deletion page</a>.
+      </p>
+
+      <h2>5. No Ads, No Data Brokers</h2>
+      <p>
+        SiteTrac does not include third-party advertising SDKs, behavioral tracking, or data-broker
+        sharing.
+      </p>
+
+      <h2>6. Contact</h2>
+      <p>
+        Questions or privacy requests can be opened via the project repository at
+        <a href="https://github.com/FlyingQ-Inc/SiteTrac/issues">github.com/FlyingQ-Inc/SiteTrac</a>.
+      </p>
+
+      <footer>
+        <a href="./">Open SiteTrac</a> &middot;
+        <a href="./terms.html">Terms of Service</a> &middot;
+        <a href="./delete-account.html">Delete Account</a>
+      </footer>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="500" viewBox="0 0 1024 500" fill="none">
+  <defs>
+    <linearGradient id="fg-bg" x1="0" y1="0" x2="1024" y2="500" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#191c24"/>
+      <stop offset="55%" stop-color="#12141a"/>
+      <stop offset="100%" stop-color="#0d1419"/>
+    </linearGradient>
+    <radialGradient id="fg-glow" cx="220" cy="250" r="280" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14b8a6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#14b8a6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="fg-pin-fill" x1="210" y1="125" x2="210" y2="375" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#0d9488" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="fg-pin-stroke" x1="125" y1="135" x2="295" y2="365" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4"/>
+      <stop offset="100%" stop-color="#14b8a6"/>
+    </linearGradient>
+    <linearGradient id="fg-track" x1="235" y1="185" x2="180" y2="295" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="55%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#5eead4"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1024" height="500" fill="url(#fg-bg)"/>
+  <rect width="1024" height="500" fill="url(#fg-glow)"/>
+
+  <!-- Subtle architectural grid -->
+  <g stroke="#2dd4bf" stroke-opacity="0.05" stroke-width="1">
+    <line x1="0" y1="100" x2="1024" y2="100"/>
+    <line x1="0" y1="200" x2="1024" y2="200"/>
+    <line x1="0" y1="300" x2="1024" y2="300"/>
+    <line x1="0" y1="400" x2="1024" y2="400"/>
+    <line x1="160" y1="0" x2="160" y2="500"/>
+    <line x1="320" y1="0" x2="320" y2="500"/>
+    <line x1="480" y1="0" x2="480" y2="500"/>
+    <line x1="640" y1="0" x2="640" y2="500"/>
+    <line x1="800" y1="0" x2="800" y2="500"/>
+  </g>
+
+  <!-- Left Logo Emblem -->
+  <rect x="86" y="122" width="248" height="248" rx="54" fill="#181b22" stroke="#2dd4bf" stroke-opacity="0.28" stroke-width="2.5"/>
+  <circle cx="210" cy="240" r="88" stroke="#9ca3af" stroke-opacity="0.18" stroke-width="2" stroke-dasharray="6 6"/>
+  <path
+    d="M210 172C175.6 172 147.8 199.4 147.8 233.2C147.8 273.8 195.4 313.6 206.5 322.4C208.6 324 211.4 324 213.5 322.4C224.6 313.6 272.2 273.8 272.2 233.2C272.2 199.4 244.4 172 210 172Z"
+    fill="url(#fg-pin-fill)"
+    stroke="url(#fg-pin-stroke)"
+    stroke-width="8"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M227 208C209.5 205.6 190.8 211.8 190.8 223.5C190.8 235.2 228.2 236 228.2 248.5C228.2 261 209.5 266.8 192 264"
+    stroke="url(#fg-track)"
+    stroke-width="9"
+    stroke-linecap="round"
+    fill="none"
+  />
+  <circle cx="229.8" cy="208.4" r="11" fill="#f59e0b" fill-opacity="0.28"/>
+  <circle cx="229.8" cy="208.4" r="7" fill="#fbbf24"/>
+  <circle cx="190.8" cy="263.6" r="7" fill="#5eead4"/>
+
+  <!-- Right Copy -->
+  <text x="390" y="210" fill="#ffffff" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="74" font-weight="700" letter-spacing="-1">SiteTrac</text>
+  <text x="392" y="264" fill="#5eead4" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="27" font-weight="600">Field Projects, Job Costing &amp; Travel</text>
+  <text x="392" y="314" fill="#cbd5e1" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="21">Offline-first receipt OCR, voice logging, card CSV matching,</text>
+  <text x="392" y="344" fill="#cbd5e1" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="21">travel reconciliation &amp; 1-click PDF expense packets.</text>
+
+  <!-- Feature pills -->
+  <rect x="392" y="376" width="150" height="36" rx="18" fill="#1e293b" stroke="#38bdf8" stroke-opacity="0.4"/>
+  <text x="467" y="400" text-anchor="middle" fill="#bae6fd" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="15" font-weight="600">Offline-First</text>
+
+  <rect x="556" y="376" width="168" height="36" rx="18" fill="#1e293b" stroke="#2dd4bf" stroke-opacity="0.4"/>
+  <text x="640" y="400" text-anchor="middle" fill="#99f6e4" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="15" font-weight="600">Voice &amp; PDF OCR</text>
+
+  <rect x="738" y="376" width="182" height="36" rx="18" fill="#1e293b" stroke="#f59e0b" stroke-opacity="0.45"/>
+  <text x="829" y="400" text-anchor="middle" fill="#fde68a" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="15" font-weight="600">Cloud Multi-Device</text>
+</svg>

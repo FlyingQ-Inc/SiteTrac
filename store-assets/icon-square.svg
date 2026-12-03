@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="st-bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#23262f"/>
+      <stop offset="100%" stop-color="#121419"/>
+    </linearGradient>
+    <linearGradient id="st-pin-fill" x1="32" y1="12" x2="32" y2="53" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#0d9488" stop-opacity="0.10"/>
+    </linearGradient>
+    <linearGradient id="st-pin-stroke" x1="18" y1="14" x2="46" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4"/>
+      <stop offset="100%" stop-color="#14b8a6"/>
+    </linearGradient>
+    <linearGradient id="st-track" x1="36" y1="21" x2="27" y2="39" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="55%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#5eead4"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed square background (Play Store applies its own corner mask) -->
+  <rect width="64" height="64" fill="url(#st-bg)"/>
+
+  <circle cx="32" cy="30" r="22" stroke="#9ca3af" stroke-opacity="0.18" stroke-width="1.1" stroke-dasharray="3 3"/>
+  <line x1="32" y1="5.5" x2="32" y2="10" stroke="#2dd4bf" stroke-opacity="0.6" stroke-width="1.6" stroke-linecap="round"/>
+  <line x1="32" y1="54" x2="32" y2="58.5" stroke="#2dd4bf" stroke-opacity="0.5" stroke-width="1.6" stroke-linecap="round"/>
+  <line x1="6.5" y1="30" x2="11" y2="30" stroke="#2dd4bf" stroke-opacity="0.6" stroke-width="1.6" stroke-linecap="round"/>
+  <line x1="53" y1="30" x2="57.5" y2="30" stroke="#2dd4bf" stroke-opacity="0.6" stroke-width="1.6" stroke-linecap="round"/>
+
+  <path
+    d="M32 13C23.163 13 16 20.059 16 28.766C16 39.2 28.25 49.45 31.1 51.72C31.63 52.14 32.37 52.14 32.9 51.72C35.75 49.45 48 39.2 48 28.766C48 20.059 40.837 13 32 13Z"
+    fill="url(#st-pin-fill)"
+    stroke="url(#st-pin-stroke)"
+    stroke-width="2.6"
+    stroke-linejoin="round"
+  />
+
+  <path
+    d="M36.5 22.2C32 21.6 27.2 23.2 27.2 26.2C27.2 29.2 36.8 29.4 36.8 32.6C36.8 35.8 32 37.3 27.5 36.6"
+    stroke="url(#st-track)"
+    stroke-width="2.8"
+    stroke-linecap="round"
+    fill="none"
+  />
+
+  <circle cx="37.2" cy="22.3" r="3.4" fill="#f59e0b" fill-opacity="0.28"/>
+  <circle cx="37.2" cy="22.3" r="2.2" fill="#fbbf24"/>
+  <circle cx="27.2" cy="36.5" r="2.2" fill="#5eead4"/>
+</svg>

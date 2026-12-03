@@ -9,11 +9,13 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Trash2,
   UserPlus,
 } from 'lucide-react';
 import type { Session } from '@supabase/supabase-js';
 import { getSettings, saveSettings } from '../db/database';
 import {
+  deleteMyCloudAccount,
   fetchMyAiQuota,
   getSupabaseSession,
   isSupabaseConfigured,
@@ -38,6 +40,8 @@ export const CloudAccountCard: React.FC = () => {
   const [busy, setBusy] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deletePhrase, setDeletePhrase] = useState('');
 
   const refreshCloudMeta = async (activeSession: Session | null) => {
     const settings = await getSettings();
@@ -149,6 +153,30 @@ export const CloudAccountCard: React.FC = () => {
   const handleToggleAutoSync = async (checked: boolean) => {
     setAutoSync(checked);
     await saveSettings({ autoSyncSupabase: checked });
+  };
+
+  const handleDeleteAccount = async () => {
+    if (deletePhrase.trim().toUpperCase() !== 'DELETE') {
+      setErrorMsg('Type DELETE to permanently remove your SiteTrac Cloud account and synced cloud data.');
+      return;
+    }
+    setBusy('delete');
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await deleteMyCloudAccount();
+      setShowDeleteConfirm(false);
+      setDeletePhrase('');
+      setSession(null);
+      setQuota(null);
+      setStatusMsg(
+        'Your SiteTrac Cloud account, synced Postgres data, and cloud receipt files have been permanently deleted. Local offline data on this device was kept untouched.',
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Account deletion failed.');
+    } finally {
+      setBusy(null);
+    }
   };
 
   const quotaPct =
@@ -267,6 +295,82 @@ export const CloudAccountCard: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {/* Account & Cloud Data Deletion (Google Play Store compliance) */}
+          <div className="border-t border-slate-800/80 pt-3">
+            {!showDeleteConfirm ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                <div className="flex items-center gap-3">
+                  <a
+                    href={`${import.meta.env.BASE_URL}privacy.html`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="hover:text-sky-300 hover:underline"
+                  >
+                    Privacy Policy
+                  </a>
+                  <a
+                    href={`${import.meta.env.BASE_URL}terms.html`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="hover:text-sky-300 hover:underline"
+                  >
+                    Terms of Service
+                  </a>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteConfirm(true)}
+                  className="inline-flex items-center gap-1 text-rose-400/80 hover:text-rose-300"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Delete Cloud Account
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3">
+                <p className="text-xs font-semibold text-rose-200">
+                  Permanently delete your SiteTrac Cloud account?
+                </p>
+                <p className="text-[11px] text-rose-200/80">
+                  This immediately removes your cloud projects, expenses, travel bookings, uploaded
+                  receipt files, and login from Supabase. Local offline data on this device stays
+                  intact unless you clear local data below. Type <strong>DELETE</strong> to confirm.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={deletePhrase}
+                    onChange={(e) => setDeletePhrase(e.target.value)}
+                    placeholder="Type DELETE"
+                    className="w-36 rounded-lg border border-rose-500/40 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white focus:border-rose-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy !== null || deletePhrase.trim().toUpperCase() !== 'DELETE'}
+                    onClick={() => void handleDeleteAccount()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-40"
+                  >
+                    {busy === 'delete' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    Confirm Permanent Delete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeleteConfirm(false);
+                      setDeletePhrase('');
+                    }}
+                    className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         <div className="space-y-3">
@@ -322,7 +426,24 @@ export const CloudAccountCard: React.FC = () => {
             )}
             <div className="flex items-center justify-between sm:col-span-2">
               <span className="text-[11px] text-slate-500">
-                Local offline data stays intact and merges automatically after sign-in.
+                Local offline data merges automatically.{' '}
+                <a
+                  href={`${import.meta.env.BASE_URL}privacy.html`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-sky-400/90 hover:underline"
+                >
+                  Privacy
+                </a>{' '}
+                ·{' '}
+                <a
+                  href={`${import.meta.env.BASE_URL}terms.html`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-sky-400/90 hover:underline"
+                >
+                  Terms
+                </a>
               </span>
               <button
                 type="submit"

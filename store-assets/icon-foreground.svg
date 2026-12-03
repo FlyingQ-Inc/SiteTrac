@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="432" height="432" viewBox="0 0 108 108" fill="none">
+  <defs>
+    <linearGradient id="st-pin-fill" x1="54" y1="28" x2="54" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#0d9488" stop-opacity="0.10"/>
+    </linearGradient>
+    <linearGradient id="st-pin-stroke" x1="36" y1="30" x2="72" y2="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4"/>
+      <stop offset="100%" stop-color="#14b8a6"/>
+    </linearGradient>
+    <linearGradient id="st-track" x1="59" y1="40" x2="48" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="55%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#5eead4"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Centered inside Android adaptive icon 66dp safe zone (21..87) -->
+  <circle cx="54" cy="52" r="26" stroke="#9ca3af" stroke-opacity="0.22" stroke-width="1.4" stroke-dasharray="3.5 3.5"/>
+  <line x1="54" y1="22" x2="54" y2="27" stroke="#2dd4bf" stroke-opacity="0.65" stroke-width="2" stroke-linecap="round"/>
+  <line x1="54" y1="81" x2="54" y2="86" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="2" stroke-linecap="round"/>
+  <line x1="24" y1="52" x2="29" y2="52" stroke="#2dd4bf" stroke-opacity="0.65" stroke-width="2" stroke-linecap="round"/>
+  <line x1="79" y1="52" x2="84" y2="52" stroke="#2dd4bf" stroke-opacity="0.65" stroke-width="2" stroke-linecap="round"/>
+
+  <path
+    d="M54 30C43.2 30 34.5 38.6 34.5 49.2C34.5 62 49.4 74.5 52.9 77.3C53.55 77.8 54.45 77.8 55.1 77.3C58.6 74.5 73.5 62 73.5 49.2C73.5 38.6 64.8 30 54 30Z"
+    fill="url(#st-pin-fill)"
+    stroke="url(#st-pin-stroke)"
+    stroke-width="3.2"
+    stroke-linejoin="round"
+  />
+
+  <path
+    d="M59.5 41.2C54 40.5 48.1 42.4 48.1 46.1C48.1 49.8 59.9 50.1 59.9 54C59.9 57.9 54 59.7 48.5 58.9"
+    stroke="url(#st-track)"
+    stroke-width="3.4"
+    stroke-linecap="round"
+    fill="none"
+  />
+
+  <circle cx="60.3" cy="41.3" r="4.2" fill="#f59e0b" fill-opacity="0.28"/>
+  <circle cx="60.3" cy="41.3" r="2.7" fill="#fbbf24"/>
+  <circle cx="48.1" cy="58.7" r="2.7" fill="#5eead4"/>
+</svg>

@@ -10,9 +10,12 @@
     "preview": "vite preview --port 4747 --strictPort --host 127.0.0.1",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "android:sync": "npm run build && npx cap sync android",
+    "android:icons": "bash scripts/generate-android-icons.sh"
   },
   "dependencies": {
+    "@capacitor/android": "^7.6.11",
     "@supabase/supabase-js": "^2.120.0",
     "dexie": "^4.0.11",
     "dexie-react-hooks": "^4.2.0",
