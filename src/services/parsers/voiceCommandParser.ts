@@ -11,6 +11,7 @@ import {
   isOffTopicOrJailbreakAttempt,
   SAFE_OUT_OF_SCOPE_MESSAGE,
 } from './aiGuardrails';
+import { hasActiveCloudAiSession } from '../supabase/supabaseClient';
 import { parseExpenseTextDeterministic } from './deterministicParser';
 import { parseVoiceCommandWithGemini } from './geminiParser';
 
@@ -380,7 +381,7 @@ export async function parseVoiceCommandHybrid(
   context: VoiceCommandContext,
   settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
 ): Promise<{ command: VoiceCommand; engine: 'gemini' | 'offline_rules'; warning?: string }> {
-  const hasGemini = Boolean(settings.geminiApiKey.trim());
+  const hasGemini = Boolean(settings.geminiApiKey.trim()) || (await hasActiveCloudAiSession());
   const isOnline =
     typeof navigator === 'undefined' || typeof navigator.onLine !== 'boolean'
       ? true

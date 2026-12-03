@@ -187,7 +187,7 @@ export const App: React.FC = () => {
   const isAutoSyncBusy = syncState.phase === 'connecting' || syncState.phase === 'syncing';
 
   const handleQuickSyncClick = async () => {
-    if (googleConnected) {
+    if (syncState.cloudEmail || googleConnected) {
       await runAutomatedSync({ includeGmail: true, forceDrive: true, reason: 'manual_click' });
     } else if (syncState.hasGoogleClientId) {
       await runAutomatedSync({
@@ -395,7 +395,7 @@ export const App: React.FC = () => {
               ) : (
                 <Cloud
                   className={`h-3.5 w-3.5 shrink-0 ${
-                    googleConnected
+                    syncState.cloudEmail || googleConnected
                       ? 'text-emerald-400'
                       : syncState.phase === 'needs_reconnect'
                         ? 'text-amber-400'
@@ -405,11 +405,15 @@ export const App: React.FC = () => {
               )}
               <span className="truncate">
                 {syncState.detail ||
-                  (googleConnected
-                    ? 'Auto-Sync Active'
-                    : syncState.hasGoogleClientId
-                      ? 'Reconnect Google'
-                      : 'Connect Google Drive')}
+                  (syncState.cloudEmail
+                    ? `Cloud: ${syncState.cloudEmail}`
+                    : googleConnected
+                      ? 'Auto-Sync Active'
+                      : syncState.hasSupabaseCloud
+                        ? 'Sign In to SiteTrac Cloud'
+                        : syncState.hasGoogleClientId
+                          ? 'Reconnect Google'
+                          : 'Connect Cloud / Drive')}
               </span>
             </span>
           </button>

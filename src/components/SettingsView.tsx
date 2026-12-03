@@ -37,6 +37,7 @@ import {
 import { GoogleDriveSyncAdapter } from '../services/sync/googleDriveSync';
 import { runBidirectionalSync } from '../services/sync/syncEngine';
 import type { AppSettings } from '../types/models';
+import { CloudAccountCard } from './CloudAccountCard';
 
 export const SettingsView: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
@@ -174,11 +175,14 @@ export const SettingsView: React.FC = () => {
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-4 sm:p-6">
       <div>
-        <h1 className="text-xl font-bold text-white">Settings & Sync</h1>
+        <h1 className="text-xl font-bold text-white">Settings &amp; Sync</h1>
         <p className="mt-1 text-xs text-slate-400">
-          SiteTrac is 100% local-first with zero third-party backend. Your API keys and travel data stay on your devices and your own Google Drive.
+          Offline-first on every device, with optional SiteTrac Cloud sync &amp; server-guarded AI or your own Google Drive &amp; BYOK keys.
         </p>
       </div>
+
+      {/* 0. SiteTrac Cloud Account (Supabase Auth + Postgres Sync + Private Receipt Vault + AI Proxy) */}
+      <CloudAccountCard />
 
       {message && (
         <div className="flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">

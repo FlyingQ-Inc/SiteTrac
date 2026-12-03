@@ -10,6 +10,12 @@ import {
 } from '../google/googleAuth';
 import { GoogleDriveSyncAdapter } from './googleDriveSync';
 import { runBidirectionalSync } from './syncEngine';
+import {
+  getSupabaseSession,
+  isSupabaseConfigured,
+  onSupabaseAuthChange,
+} from '../supabase/supabaseClient';
+import { runSupabaseCloudSync } from '../supabase/supabaseSync';
 
 export type AutoSyncPhase =
   | 'idle'
@@ -24,9 +30,12 @@ export interface AutoSyncState {
   phase: AutoSyncPhase;
   detail: string;
   lastDriveSyncAt?: string;
+  lastSupabaseSyncAt?: string;
   lastGmailSyncAt?: string;
   connectedEmail?: string;
+  cloudEmail?: string;
   hasGoogleClientId: boolean;
+  hasSupabaseCloud: boolean;
 }
 
 const listeners = new Set<(state: AutoSyncState) => void>();
@@ -34,6 +43,7 @@ let currentState: AutoSyncState = {
   phase: 'idle',
   detail: '',
   hasGoogleClientId: false,
+  hasSupabaseCloud: isSupabaseConfigured(),
 };
 
 let activeRun: Promise<void> | null = null;
@@ -182,16 +192,57 @@ export async function runAutomatedSync(options: {
 
   activeRun = (async () => {
     try {
-      const connected = await ensureConnected(Boolean(options.interactive));
-      if (!connected) return;
-
       const settings = await getSettings();
+      const cloudSession = await getSupabaseSession();
+      const shouldSupabase =
+        Boolean(cloudSession?.user) &&
+        (settings.autoSyncSupabase ?? true) &&
+        (typeof navigator === 'undefined' || navigator.onLine);
+
+      emit({
+        hasSupabaseCloud: isSupabaseConfigured(),
+        cloudEmail: cloudSession?.user?.email ?? undefined,
+        lastSupabaseSyncAt: settings.lastSupabaseSyncAt,
+      });
+
+      let cloudSummaryText = '';
+      if (shouldSupabase) {
+        emit({ phase: 'syncing', detail: 'Syncing SiteTrac Cloud…' });
+        isApplyingRemoteSync = true;
+        try {
+          const cloudRes = await runSupabaseCloudSync();
+          cloudSummaryText = `Cloud ↓${cloudRes.pulledRecords} ↑${cloudRes.pushedRecords}`;
+        } finally {
+          isApplyingRemoteSync = false;
+        }
+      }
+
+      const connected = await ensureConnected(Boolean(options.interactive));
+      if (!connected) {
+        if (shouldSupabase) {
+          const fresh = await getSettings();
+          lastSyncCompletedMs = Date.now();
+          emit({
+            phase: 'synced',
+            detail: cloudSummaryText || 'Cloud up to date',
+            lastSupabaseSyncAt: fresh.lastSupabaseSyncAt,
+            cloudEmail: cloudSession?.user?.email ?? undefined,
+          });
+        }
+        return;
+      }
+
       const session = getGoogleSessionInfo();
       const shouldDrive = (options.forceDrive || settings.autoSyncDrive) && session.hasDriveScope;
       const shouldGmail = Boolean(options.includeGmail && settings.autoSyncGmailOnOpen && session.hasGmailScope);
 
       if (!shouldDrive && !shouldGmail) {
-        emit({ phase: 'synced', detail: 'Google connected', connectedEmail: session.email });
+        emit({
+          phase: 'synced',
+          detail: cloudSummaryText || 'Connected',
+          connectedEmail: session.email,
+          cloudEmail: cloudSession?.user?.email ?? undefined,
+        });
         return;
       }
 
@@ -232,7 +283,7 @@ export async function runAutomatedSync(options: {
         }
       }
 
-      // Push newly imported Gmail records/PDFs straight up to Drive
+      // Push newly imported Gmail records/PDFs straight up to Drive & SiteTrac Cloud
       if (gmailChanged && shouldDrive) {
         isApplyingRemoteSync = true;
         try {
@@ -242,16 +293,27 @@ export async function runAutomatedSync(options: {
           isApplyingRemoteSync = false;
         }
       }
+      if (gmailChanged && shouldSupabase) {
+        isApplyingRemoteSync = true;
+        try {
+          const cloudRes2 = await runSupabaseCloudSync();
+          cloudSummaryText = `Cloud ↓${cloudRes2.pulledRecords} ↑${cloudRes2.pushedRecords}`;
+        } finally {
+          isApplyingRemoteSync = false;
+        }
+      }
 
       const freshSettings = await getSettings();
       lastSyncCompletedMs = Date.now();
-      const parts = [driveSummaryText, gmailSummaryText].filter(Boolean);
+      const parts = [cloudSummaryText, driveSummaryText, gmailSummaryText].filter(Boolean);
       emit({
         phase: 'synced',
         detail: parts.length > 0 ? parts.join(' • ') : 'Up to date',
         lastDriveSyncAt: freshSettings.lastDriveSyncAt,
+        lastSupabaseSyncAt: freshSettings.lastSupabaseSyncAt,
         lastGmailSyncAt: freshSettings.lastGmailSyncAt,
         connectedEmail: getGoogleSessionInfo().email,
+        cloudEmail: cloudSession?.user?.email ?? undefined,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sync failed';
@@ -276,8 +338,10 @@ export function scheduleDebouncedDriveSync(delayMs = 6000): void {
     debounceTimer = null;
     void (async () => {
       const settings = await getSettings();
-      if (!settings.autoSyncDrive || !settings.googleClientId.trim()) return;
-      if (!getGoogleSessionInfo().connected) return;
+      const hasCloud = Boolean((await getSupabaseSession())?.user) && (settings.autoSyncSupabase ?? true);
+      const hasDrive =
+        Boolean(settings.autoSyncDrive && settings.googleClientId.trim() && getGoogleSessionInfo().connected);
+      if (!hasCloud && !hasDrive) return;
       await runAutomatedSync({ includeGmail: false, reason: 'local_mutation' });
     })();
   }, delayMs);
@@ -329,10 +393,19 @@ export function startAutoSyncManager(): () => void {
     void runAutomatedSync({ includeGmail: false, reason: 'periodic' });
   }, 5 * 60_000);
 
+  // Trigger immediate cloud sync whenever user signs into SiteTrac Cloud
+  const unsubCloudAuth = onSupabaseAuthChange((session) => {
+    emit({ cloudEmail: session?.user?.email ?? undefined });
+    if (session?.user) {
+      void runAutomatedSync({ includeGmail: false, reason: 'cloud_signin' });
+    }
+  });
+
   // Run startup automation immediately on launch
   void runAutomatedSync({ includeGmail: true, reason: 'startup' });
 
   return () => {
+    unsubCloudAuth();
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisibility);

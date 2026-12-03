@@ -15,6 +15,7 @@ import {
   isOffTopicOrJailbreakAttempt,
   SAFE_OUT_OF_SCOPE_MESSAGE,
 } from './aiGuardrails';
+import { hasActiveCloudAiSession } from '../supabase/supabaseClient';
 import {
   parseEmailWithGemini,
   parseKeepNoteWithGemini,
@@ -65,7 +66,7 @@ export async function parseEmailHybrid(
     return { event: stage1.event, engine: 'schema_org' };
   }
 
-  const hasGemini = Boolean(settings.geminiApiKey.trim());
+  const hasGemini = Boolean(settings.geminiApiKey.trim()) || (await hasActiveCloudAiSession());
   const isOnline =
     typeof navigator === 'undefined' || typeof navigator.onLine !== 'boolean'
       ? true
@@ -99,7 +100,7 @@ export async function parseExpenseHybrid(
   siteNames: string[],
   settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
 ): Promise<{ expense: ParsedExpense; engine: 'gemini' | 'offline_rules'; warning?: string }> {
-  const hasGemini = Boolean(settings.geminiApiKey.trim());
+  const hasGemini = Boolean(settings.geminiApiKey.trim()) || (await hasActiveCloudAiSession());
   const isOnline =
     typeof navigator === 'undefined' || typeof navigator.onLine !== 'boolean'
       ? true
@@ -186,7 +187,7 @@ export async function parseKeepNoteHybrid(
   const text = extractTextFromKeepExport(rawContent, filename);
   if (!text.trim()) throw new Error('Keep note is empty.');
 
-  const hasGemini = Boolean(settings.geminiApiKey.trim());
+  const hasGemini = Boolean(settings.geminiApiKey.trim()) || (await hasActiveCloudAiSession());
   const isOnline =
     typeof navigator === 'undefined' || typeof navigator.onLine !== 'boolean'
       ? true

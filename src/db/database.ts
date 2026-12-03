@@ -22,6 +22,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultPerDiemRate: 79,
   autoSyncGmailOnOpen: true,
   autoSyncDrive: true,
+  autoSyncSupabase: true,
   autoSyncCalendar: true,
   calendarName: 'SiteTrac Travel',
 };

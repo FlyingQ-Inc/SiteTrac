@@ -14,6 +14,12 @@ import {
   isOffTopicOrJailbreakAttempt,
   SAFE_OUT_OF_SCOPE_MESSAGE,
 } from './aiGuardrails';
+import {
+  CloudAiNotConfiguredError,
+  hasActiveCloudAiSession,
+  invokeAiProxy,
+  type AiProxyRequest,
+} from '../supabase/supabaseClient';
 import type { RawEmailInput } from './deterministicParser';
 
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -128,18 +134,50 @@ async function callGeminiJson(
   return JSON.parse(cleaned);
 }
 
+/**
+ * Routes AI requests through the hardened server-side Supabase Edge Function (`ai-proxy`)
+ * whenever the user is signed into SiteTrac Cloud, falling back to a local BYOK Gemini key
+ * only if the server has not configured GEMINI_API_KEY yet or the user is signed out.
+ */
+async function callCloudProxyOrLocalGemini(
+  proxyRequest: AiProxyRequest,
+  localCall: () => Promise<unknown>,
+  settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
+): Promise<unknown> {
+  if (await hasActiveCloudAiSession()) {
+    try {
+      const res = await invokeAiProxy(proxyRequest);
+      return res.result;
+    } catch (err) {
+      if (err instanceof CloudAiNotConfiguredError && settings.geminiApiKey.trim()) {
+        return localCall();
+      }
+      throw err;
+    }
+  }
+  return localCall();
+}
+
 export async function testGeminiApiKey(
   settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
 ): Promise<string> {
-  const res = (await callGeminiJson(
-    [{ text: 'Respond ONLY with JSON: {"ok": true, "message": "connected"}' }],
+  const res = (await callCloudProxyOrLocalGemini(
+    { task: 'key_test' },
+    () =>
+      callGeminiJson(
+        [{ text: 'Respond ONLY with JSON: {"ok": true, "message": "connected"}' }],
+        settings,
+        { maxOutputTokens: AI_LIMITS.maxOutputTokens.keyTest },
+      ),
     settings,
-    { maxOutputTokens: AI_LIMITS.maxOutputTokens.keyTest },
   )) as { ok?: boolean };
   if (!res || !res.ok) {
     throw new Error('Unexpected response from Gemini.');
   }
-  return `Gemini (${settings.geminiModel || 'gemini-3.8-flash'}) connected cleanly.`;
+  const usingCloud = (await hasActiveCloudAiSession()) && !settings.geminiApiKey.trim();
+  return usingCloud
+    ? 'SiteTrac Cloud AI proxy connected cleanly.'
+    : `Gemini (${settings.geminiModel || 'gemini-3.8-flash'}) connected cleanly.`;
 }
 
 /**
@@ -230,19 +268,38 @@ ${email.textBody.slice(0, AI_LIMITS.maxEmailBodyChars)}
     )
     .slice(0, 2);
 
+  let firstInlineData: { mimeType: string; data: string } | undefined;
   for (const att of parsableAttachments) {
     if (!att.blob) continue;
+    const data = await blobToBase64(att.blob);
+    const mimeType = att.mimeType || att.blob.type || 'application/pdf';
+    if (!firstInlineData) firstInlineData = { mimeType, data };
     parts.push({
       inlineData: {
-        mimeType: att.mimeType || att.blob.type || 'application/pdf',
-        data: await blobToBase64(att.blob),
+        mimeType,
+        data,
       },
     });
   }
 
-  const json = await callGeminiJson(parts, settings, {
-    maxOutputTokens: AI_LIMITS.maxOutputTokens.email,
-  });
+  const json = await callCloudProxyOrLocalGemini(
+    {
+      task: 'email',
+      text: email.textBody.slice(0, AI_LIMITS.maxEmailBodyChars),
+      inlineData: firstInlineData,
+      context: {
+        emailSubject: email.subject.slice(0, 200),
+        emailFrom: email.from.slice(0, 150),
+        emailReceivedAt: email.receivedAt,
+        activeBookingSummary: activeContext.slice(0, 1500),
+      },
+    },
+    () =>
+      callGeminiJson(parts, settings, {
+        maxOutputTokens: AI_LIMITS.maxOutputTokens.email,
+      }),
+    settings,
+  );
   const parsed = ParsedBookingEventSchema.parse(stripNulls(json));
   return {
     ...parsed,
@@ -288,18 +345,27 @@ export async function parseReceiptImageWithGemini(
   "notes": string (short description of stay, rental, or items, max 120 chars)
 }`;
 
-  const json = await callGeminiJson(
-    [
-      { text: prompt },
-      {
-        inlineData: {
-          mimeType,
-          data: base64,
-        },
-      },
-    ],
+  const json = await callCloudProxyOrLocalGemini(
+    {
+      task: 'receipt_doc',
+      inlineData: { mimeType, data: base64 },
+      context: { projectNames: siteNames.slice(0, 30) },
+    },
+    () =>
+      callGeminiJson(
+        [
+          { text: prompt },
+          {
+            inlineData: {
+              mimeType,
+              data: base64,
+            },
+          },
+        ],
+        settings,
+        { maxOutputTokens: AI_LIMITS.maxOutputTokens.receiptDoc },
+      ),
     settings,
-    { maxOutputTokens: AI_LIMITS.maxOutputTokens.receiptDoc },
   );
   const parsed = ParsedExpenseSchema.parse(stripNulls(json));
   return {
@@ -343,18 +409,28 @@ Convert the expense note inside <UNTRUSTED_INPUT> (or audio) into ONLY valid JSO
 ${safeText ? `\n<UNTRUSTED_INPUT>\n${safeText}\n</UNTRUSTED_INPUT>` : ''}`;
 
   const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+  let inlineAudio: { mimeType: string; data: string } | undefined;
   if (input.audioBlob) {
-    parts.push({
-      inlineData: {
-        mimeType: input.audioBlob.type || 'audio/webm',
-        data: await blobToBase64(input.audioBlob),
-      },
-    });
+    inlineAudio = {
+      mimeType: input.audioBlob.type || 'audio/webm',
+      data: await blobToBase64(input.audioBlob),
+    };
+    parts.push({ inlineData: inlineAudio });
   }
 
-  const json = await callGeminiJson(parts, settings, {
-    maxOutputTokens: AI_LIMITS.maxOutputTokens.expense,
-  });
+  const json = await callCloudProxyOrLocalGemini(
+    {
+      task: 'expense',
+      text: safeText,
+      inlineData: inlineAudio,
+      context: { today, projectNames: siteNames.slice(0, 30) },
+    },
+    () =>
+      callGeminiJson(parts, settings, {
+        maxOutputTokens: AI_LIMITS.maxOutputTokens.expense,
+      }),
+    settings,
+  );
   const parsed = ParsedExpenseSchema.parse(stripNulls(json));
   return {
     ...parsed,
@@ -397,9 +473,18 @@ ${noteText.slice(0, AI_LIMITS.maxEmailBodyChars)}
 </UNTRUSTED_INPUT>`;
 
   const json = stripNulls(
-    await callGeminiJson([{ text: prompt }], settings, {
-      maxOutputTokens: AI_LIMITS.maxOutputTokens.email,
-    }),
+    await callCloudProxyOrLocalGemini(
+      {
+        task: 'keep_note',
+        text: noteText.slice(0, AI_LIMITS.maxEmailBodyChars),
+        context: { today, projectNames: siteNames.slice(0, 30) },
+      },
+      () =>
+        callGeminiJson([{ text: prompt }], settings, {
+          maxOutputTokens: AI_LIMITS.maxOutputTokens.email,
+        }),
+      settings,
+    ),
   ) as {
     items?: unknown[];
   };
@@ -495,19 +580,33 @@ STRICT RULES:
 ${safeText ? `\n<UNTRUSTED_INPUT>\n${safeText}\n</UNTRUSTED_INPUT>` : ''}`;
 
   const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+  let inlineAudio: { mimeType: string; data: string } | undefined;
   if (input.audioBlob) {
-    parts.push({
-      inlineData: {
-        mimeType: input.audioBlob.type || 'audio/webm',
-        data: await blobToBase64(input.audioBlob),
-      },
-    });
+    inlineAudio = {
+      mimeType: input.audioBlob.type || 'audio/webm',
+      data: await blobToBase64(input.audioBlob),
+    };
+    parts.push({ inlineData: inlineAudio });
   }
 
   const raw = stripNulls(
-    await callGeminiJson(parts, settings, {
-      maxOutputTokens: AI_LIMITS.maxOutputTokens.voiceCommand,
-    }),
+    await callCloudProxyOrLocalGemini(
+      {
+        task: 'voice_command',
+        text: safeText,
+        inlineData: inlineAudio,
+        context: {
+          today,
+          projectNames: context.projectNames.slice(0, 30),
+          activeProjectName: context.activeProjectName,
+        },
+      },
+      () =>
+        callGeminiJson(parts, settings, {
+          maxOutputTokens: AI_LIMITS.maxOutputTokens.voiceCommand,
+        }),
+      settings,
+    ),
   ) as Record<string, unknown>;
 
   const transcript = clampText(raw.transcript, 200) || clampText(safeText, 200) || '';

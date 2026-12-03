@@ -6,3 +6,5 @@ android/
 .env
 .env.local
 tsconfig.tsbuildinfo
+supabase/.temp
+supabase/.branches

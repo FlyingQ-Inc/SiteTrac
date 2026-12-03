@@ -256,12 +256,14 @@ export interface AppSettings {
   defaultPerDiemRate?: number;
   autoSyncGmailOnOpen: boolean;
   autoSyncDrive: boolean;
+  autoSyncSupabase?: boolean;
   autoSyncCalendar: boolean;
   calendarId?: string;
   calendarName: string;
   lastGmailSyncAt?: string;
   lastOutlookSyncAt?: string;
   lastDriveSyncAt?: string;
+  lastSupabaseSyncAt?: string;
   driveFolderId?: string;
 }
 

@@ -36,6 +36,8 @@ jobs:
       - name: Build PWA for GitHub Pages
         env:
           VITE_BASE_PATH: /SiteTrac/
+          VITE_SUPABASE_URL: https://zmmhtuwoyeyhtocxqxvl.supabase.co
+          VITE_SUPABASE_ANON_KEY: sb_publishable_WHs-wYOB2IGiDFinkIcSjA_4Eg4vYFp
         run: npm run build
 
       - name: Configure Pages

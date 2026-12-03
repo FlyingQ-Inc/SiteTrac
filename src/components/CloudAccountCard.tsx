@@ -1,0 +1,345 @@
+import React, { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  Cloud,
+  Loader2,
+  LogIn,
+  LogOut,
+  Mail,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  UserPlus,
+} from 'lucide-react';
+import type { Session } from '@supabase/supabase-js';
+import { getSettings, saveSettings } from '../db/database';
+import {
+  fetchMyAiQuota,
+  getSupabaseSession,
+  isSupabaseConfigured,
+  onSupabaseAuthChange,
+  sendMagicLink,
+  signInWithEmailPassword,
+  signOutSupabase,
+  signUpWithEmailPassword,
+  type AiQuotaInfo,
+} from '../services/supabase/supabaseClient';
+import { runSupabaseCloudSync } from '../services/supabase/supabaseSync';
+
+export const CloudAccountCard: React.FC = () => {
+  const configured = isSupabaseConfigured();
+  const [session, setSession] = useState<Session | null>(null);
+  const [mode, setMode] = useState<'signin' | 'signup' | 'magic'>('signin');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [autoSync, setAutoSync] = useState(true);
+  const [lastSyncAt, setLastSyncAt] = useState<string | undefined>(undefined);
+  const [quota, setQuota] = useState<AiQuotaInfo | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const refreshCloudMeta = async (activeSession: Session | null) => {
+    const settings = await getSettings();
+    setAutoSync(settings.autoSyncSupabase ?? true);
+    setLastSyncAt(settings.lastSupabaseSyncAt);
+    if (activeSession?.user) {
+      const q = await fetchMyAiQuota().catch(() => null);
+      setQuota(q);
+    } else {
+      setQuota(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!configured) return;
+    void getSupabaseSession().then((s) => {
+      setSession(s);
+      void refreshCloudMeta(s);
+    });
+    return onSupabaseAuthChange((next) => {
+      setSession(next);
+      void refreshCloudMeta(next);
+    });
+  }, [configured]);
+
+  if (!configured) {
+    return (
+      <section className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+        <div className="flex items-center gap-2.5">
+          <Cloud className="h-5 w-5 text-slate-400" />
+          <div>
+            <h2 className="text-sm font-semibold text-white">SiteTrac Cloud (Optional)</h2>
+            <p className="text-xs text-slate-400">
+              Configure <code className="text-sky-300">VITE_SUPABASE_URL</code> and{' '}
+              <code className="text-sky-300">VITE_SUPABASE_ANON_KEY</code> to enable multi-device
+              cloud sync and server-guarded bundled AI.
+            </p>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim()) return;
+    setBusy('auth');
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      if (mode === 'magic') {
+        await sendMagicLink(email);
+        setStatusMsg(`Magic sign-in link sent to ${email.trim()}. Open it on this device to sign in.`);
+      } else if (mode === 'signup') {
+        if (password.length < 6) {
+          throw new Error('Password must be at least 6 characters.');
+        }
+        const res = await signUpWithEmailPassword(email, password);
+        if (res.needsConfirmation) {
+          setStatusMsg(
+            `Account created! Check ${email.trim()} to confirm your email, then sign in.`,
+          );
+        } else {
+          setStatusMsg(`Signed in as ${res.user?.email}. Syncing your projects…`);
+        }
+      } else {
+        const res = await signInWithEmailPassword(email, password);
+        setStatusMsg(`Signed in as ${res.user?.email}. Syncing your projects…`);
+      }
+      setPassword('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    setBusy('sync');
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await runSupabaseCloudSync();
+      await refreshCloudMeta(session);
+      setStatusMsg(
+        `Cloud synced: ↓${res.pulledRecords} record(s) / ${res.pulledAttachments} file(s), ↑${res.pushedRecords} record(s) / ${res.pushedAttachments} file(s).`,
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Cloud sync failed.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setBusy('signout');
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await signOutSupabase();
+      setStatusMsg('Signed out of SiteTrac Cloud. Your local offline data remains on this device.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Sign-out failed.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleToggleAutoSync = async (checked: boolean) => {
+    setAutoSync(checked);
+    await saveSettings({ autoSyncSupabase: checked });
+  };
+
+  const quotaPct =
+    quota && quota.monthlyLimit > 0
+      ? Math.min(100, Math.round((quota.monthlyUsed / quota.monthlyLimit) * 100))
+      : 0;
+
+  return (
+    <section className="space-y-4 rounded-2xl border border-sky-500/30 bg-slate-900/80 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
+            <Cloud className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-white">SiteTrac Cloud Sync &amp; AI</h2>
+              {session?.user && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                  <ShieldCheck className="h-3 w-3" />
+                  Connected
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-400">
+              {session?.user
+                ? `Signed in as ${session.user.email} — automatic multi-device sync, encrypted receipt vault, and server-guarded AI.`
+                : 'Sign in once to sync projects, costs, and PDF receipts across your phone & desktop with zero API key setup.'}
+            </p>
+          </div>
+        </div>
+
+        {session?.user && (
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => void handleSignOut()}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Sign Out
+          </button>
+        )}
+      </div>
+
+      {statusMsg && (
+        <div className="flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+          <span>{statusMsg}</span>
+        </div>
+      )}
+      {errorMsg && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
+          {errorMsg}
+        </div>
+      )}
+
+      {session?.user ? (
+        <div className="space-y-3">
+          {/* AI Quota Meter */}
+          {quota && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="inline-flex items-center gap-1.5 font-medium text-sky-300">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Server-Guarded Cloud AI ({quota.plan})
+                </span>
+                <span className="font-mono text-[11px] text-slate-300">
+                  {quota.monthlyUsed} / {quota.monthlyLimit} this month
+                </span>
+              </div>
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    quotaPct >= 90 ? 'bg-rose-500' : quotaPct >= 70 ? 'bg-amber-400' : 'bg-sky-500'
+                  }`}
+                  style={{ width: `${quotaPct}%` }}
+                />
+              </div>
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                Protected by server-side jailbreak filtering, strict JSON schema, and{' '}
+                {quota.perMinuteLimit}/min rate limit.
+              </p>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={autoSync}
+                onChange={(e) => void handleToggleAutoSync(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-950"
+              />
+              Auto-sync projects &amp; receipts with SiteTrac Cloud
+            </label>
+
+            <div className="flex items-center gap-2">
+              {lastSyncAt && (
+                <span className="text-[11px] text-slate-500">
+                  Last synced {new Date(lastSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void handleSyncNow()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                {busy === 'sync' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                Sync Now
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="inline-flex rounded-xl border border-slate-800 bg-slate-950 p-1 text-xs">
+            {(
+              [
+                ['signin', 'Sign In', LogIn],
+                ['signup', 'Create Account', UserPlus],
+                ['magic', 'Magic Link', Mail],
+              ] as const
+            ).map(([id, label, Icon]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setMode(id);
+                  setErrorMsg(null);
+                  setStatusMsg(null);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                  mode === id
+                    ? 'bg-sky-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <form onSubmit={(e) => void handleAuthSubmit(e)} className="grid gap-2.5 sm:grid-cols-2">
+            <input
+              required
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@company.com"
+              className={`rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none ${
+                mode === 'magic' ? 'sm:col-span-2' : ''
+              }`}
+            />
+            {mode !== 'magic' && (
+              <input
+                required
+                type="password"
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Password (min 6 chars)"
+                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+              />
+            )}
+            <div className="flex items-center justify-between sm:col-span-2">
+              <span className="text-[11px] text-slate-500">
+                Local offline data stays intact and merges automatically after sign-in.
+              </span>
+              <button
+                type="submit"
+                disabled={busy !== null}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                {busy === 'auth' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {mode === 'magic'
+                  ? 'Email Magic Link'
+                  : mode === 'signup'
+                    ? 'Create Cloud Account'
+                    : 'Sign In'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </section>
+  );
+};
