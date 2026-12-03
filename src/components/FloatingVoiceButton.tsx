@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { createId, db, getSettings, nowIso } from '../db/database';
+import { AI_LIMITS } from '../services/parsers/aiGuardrails';
 import {
   parseVoiceCommandHybrid,
   searchAppData,
@@ -68,6 +69,7 @@ export const FloatingVoiceButton: React.FC<FloatingVoiceButtonProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [processing, setProcessing] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState('');
   const [typedInput, setTypedInput] = useState('');
@@ -122,6 +124,34 @@ export const FloatingVoiceButton: React.FC<FloatingVoiceButtonProps> = ({
       stopHardware();
     };
   }, []);
+
+  // Enforce hard recording duration cap (prevents runaway audio size & token burn)
+  useEffect(() => {
+    if (!recording) {
+      setElapsedSec(0);
+      return;
+    }
+    setElapsedSec(0);
+    const timer = window.setInterval(() => {
+      setElapsedSec((prev) => {
+        const next = prev + 1;
+        if (next >= AI_LIMITS.maxVoiceRecordingSeconds) {
+          window.clearInterval(timer);
+          cancelRecordingRef.current = false;
+          if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+            stopHardware();
+          } else {
+            stopHardware();
+            const text = transcriptRef.current.trim();
+            if (text) void processInput({ text });
+          }
+          return AI_LIMITS.maxVoiceRecordingSeconds;
+        }
+        return next;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [recording]);
 
   const executeCommand = async (cmd: VoiceCommand) => {
     if (cmd.intent === 'navigate') {
@@ -460,6 +490,9 @@ export const FloatingVoiceButton: React.FC<FloatingVoiceButtonProps> = ({
                 <div className="flex items-center justify-center gap-2">
                   <span className="h-2.5 w-2.5 animate-ping rounded-full bg-rose-400" />
                   <span className="text-xs font-semibold text-rose-200">Listening…</span>
+                  <span className="font-mono text-[11px] text-rose-300/80">
+                    0:{String(elapsedSec).padStart(2, '0')} / 0:{String(AI_LIMITS.maxVoiceRecordingSeconds).padStart(2, '0')}
+                  </span>
                 </div>
                 {liveTranscript && (
                   <p className="mt-2 rounded-lg bg-slate-950/80 px-3 py-1.5 text-xs italic text-sky-200">
@@ -711,6 +744,7 @@ export const FloatingVoiceButton: React.FC<FloatingVoiceButtonProps> = ({
                 >
                   <input
                     value={typedInput}
+                    maxLength={AI_LIMITS.maxVoiceTextChars}
                     onChange={(e) => setTypedInput(e.target.value)}
                     placeholder='Type or tap Mic: "Open Midland", "Find Marriott", "$42 Shell gas"'
                     className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"

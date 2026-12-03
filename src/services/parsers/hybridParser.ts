@@ -12,6 +12,10 @@ import {
   type RawEmailInput,
 } from './deterministicParser';
 import {
+  isOffTopicOrJailbreakAttempt,
+  SAFE_OUT_OF_SCOPE_MESSAGE,
+} from './aiGuardrails';
+import {
   parseEmailWithGemini,
   parseKeepNoteWithGemini,
   parseReceiptImageWithGemini,
@@ -62,7 +66,10 @@ export async function parseEmailHybrid(
   }
 
   const hasGemini = Boolean(settings.geminiApiKey.trim());
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+  const isOnline =
+    typeof navigator === 'undefined' || typeof navigator.onLine !== 'boolean'
+      ? true
+      : navigator.onLine;
 
   if (hasGemini && isOnline) {
     try {
@@ -93,7 +100,14 @@ export async function parseExpenseHybrid(
   settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
 ): Promise<{ expense: ParsedExpense; engine: 'gemini' | 'offline_rules'; warning?: string }> {
   const hasGemini = Boolean(settings.geminiApiKey.trim());
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+  const isOnline =
+    typeof navigator === 'undefined' || typeof navigator.onLine !== 'boolean'
+      ? true
+      : navigator.onLine;
+
+  if (input.text && isOffTopicOrJailbreakAttempt(input.text)) {
+    throw new Error(SAFE_OUT_OF_SCOPE_MESSAGE);
+  }
 
   if (input.imageBlob) {
     if (!hasGemini || !isOnline) {
@@ -173,7 +187,10 @@ export async function parseKeepNoteHybrid(
   if (!text.trim()) throw new Error('Keep note is empty.');
 
   const hasGemini = Boolean(settings.geminiApiKey.trim());
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+  const isOnline =
+    typeof navigator === 'undefined' || typeof navigator.onLine !== 'boolean'
+      ? true
+      : navigator.onLine;
 
   if (hasGemini && isOnline) {
     try {

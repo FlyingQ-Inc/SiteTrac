@@ -6,6 +6,11 @@ import type {
   ParsedExpense,
   SiteTrip,
 } from '../../types/models';
+import {
+  AI_LIMITS,
+  isOffTopicOrJailbreakAttempt,
+  SAFE_OUT_OF_SCOPE_MESSAGE,
+} from './aiGuardrails';
 import { parseExpenseTextDeterministic } from './deterministicParser';
 import { parseVoiceCommandWithGemini } from './geminiParser';
 
@@ -154,7 +159,7 @@ export function parseVoiceCommandDeterministic(
   rawText: string,
   context: VoiceCommandContext,
 ): VoiceCommand {
-  const transcript = rawText.trim();
+  const transcript = rawText.trim().slice(0, AI_LIMITS.maxVoiceTextChars);
   const lower = transcript.toLowerCase();
   const activeProject = context.activeProjectId
     ? context.projects.find((p) => p.id === context.activeProjectId)
@@ -165,6 +170,14 @@ export function parseVoiceCommandDeterministic(
       intent: 'unknown',
       transcript: '',
       summary: 'No speech detected — try saying a command or expense.',
+    };
+  }
+
+  if (isOffTopicOrJailbreakAttempt(transcript)) {
+    return {
+      intent: 'unknown',
+      transcript,
+      summary: SAFE_OUT_OF_SCOPE_MESSAGE,
     };
   }
 
@@ -368,10 +381,25 @@ export async function parseVoiceCommandHybrid(
   settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
 ): Promise<{ command: VoiceCommand; engine: 'gemini' | 'offline_rules'; warning?: string }> {
   const hasGemini = Boolean(settings.geminiApiKey.trim());
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+  const isOnline =
+    typeof navigator === 'undefined' || typeof navigator.onLine !== 'boolean'
+      ? true
+      : navigator.onLine;
   const activeProject = context.activeProjectId
     ? context.projects.find((p) => p.id === context.activeProjectId)
     : undefined;
+
+  // Hard pre-flight block: never spend tokens on off-topic or jailbreak text!
+  if (input.text?.trim() && isOffTopicOrJailbreakAttempt(input.text)) {
+    return {
+      engine: 'offline_rules',
+      command: {
+        intent: 'unknown',
+        transcript: input.text.trim().slice(0, 160),
+        summary: SAFE_OUT_OF_SCOPE_MESSAGE,
+      },
+    };
+  }
 
   // If we have a clean text transcript and NO audio, deterministic rules can resolve clear nav/search instantly
   if (!input.audioBlob && input.text?.trim()) {
@@ -476,13 +504,31 @@ export async function parseVoiceCommandHybrid(
         };
       }
 
-      // If Gemini returned unknown but gave us a clean transcript, run local rules on it!
-      if (transcript.trim()) {
-        return {
-          engine: 'gemini',
-          command: parseVoiceCommandDeterministic(transcript, context),
-        };
+      // If Gemini returned unknown, only rescue unambiguous local SiteTrac actions (never off-topic or generic search fallback)
+      if (transcript.trim() && !isOffTopicOrJailbreakAttempt(transcript)) {
+        const rescued = parseVoiceCommandDeterministic(transcript, context);
+        if (
+          rescued.intent === 'navigate' ||
+          rescued.intent === 'toggle_theme' ||
+          rescued.intent === 'add_checklist' ||
+          rescued.intent === 'add_note' ||
+          rescued.intent === 'log_expense'
+        ) {
+          return {
+            engine: 'gemini',
+            command: rescued,
+          };
+        }
       }
+
+      return {
+        engine: 'gemini',
+        command: {
+          intent: 'unknown',
+          transcript,
+          summary: SAFE_OUT_OF_SCOPE_MESSAGE,
+        },
+      };
     } catch (err) {
       if (input.text?.trim()) {
         return {

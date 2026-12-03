@@ -9,6 +9,7 @@ import {
   Type,
 } from 'lucide-react';
 import { createId, db, getSettings, nowIso, saveDocumentWithBlob } from '../db/database';
+import { AI_LIMITS } from '../services/parsers/aiGuardrails';
 import { parseExpenseHybrid } from '../services/parsers/hybridParser';
 import {
   EXPENSE_CATEGORY_LABELS,
@@ -311,6 +312,7 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
         <div className="mb-4 flex gap-2">
           <input
             value={quickText}
+            maxLength={AI_LIMITS.maxExpenseTextChars}
             onChange={(e) => setQuickText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
