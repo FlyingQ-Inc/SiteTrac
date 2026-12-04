@@ -57,6 +57,7 @@ jobs:
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > upload-keystore.jks
             export ANDROID_KEYSTORE_PATH="$PWD/upload-keystore.jks"
           fi
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           ./gradlew bundleRelease
 
       - name: Build Debug APK
