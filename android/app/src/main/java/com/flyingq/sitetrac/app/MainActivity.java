@@ -1,4 +1,4 @@
-package com.sitetrac.app;
+package com.flyingq.sitetrac.app;
 
 import com.getcapacitor.BridgeActivity;
 

@@ -1,8 +1,8 @@
 # SiteTrac — Google Play Console Launch Checklist
 
-Everything needed to publish SiteTrac (`com.sitetrac.app`) once your Google Play Console developer account verification completes.
+Everything needed to publish SiteTrac (`com.flyingq.sitetrac.app`) once your Google Play Console developer account verification completes.
 
-> **IMPORTANT:** Confirm your permanent Android Package ID (`applicationId`) in `capacitor.config.ts` and `android/app/build.gradle` **before** your first upload (`com.sitetrac.app`). Google Play never allows changing an app's package ID after first upload.
+> **IMPORTANT:** Confirm your permanent Android Package ID (`applicationId`) in `capacitor.config.ts` and `android/app/build.gradle` **before** your first upload (`com.flyingq.sitetrac.app`). Google Play never allows changing an app's package ID after first upload.
 
 ---
 
@@ -69,7 +69,7 @@ Back up `~/sitetrac-upload-keystore.jks` and its password in your password manag
 ## 5. Supabase Redirect URL for Native Android Deep Links
 
 In Supabase Dashboard (**Authentication → URL Configuration → Redirect URLs**), add:
-- `com.sitetrac.app://auth-callback`
+- `com.flyingq.sitetrac.app://auth-callback`
 
 ---
 

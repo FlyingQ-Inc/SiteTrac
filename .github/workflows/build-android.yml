@@ -55,7 +55,7 @@ jobs:
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > upload-keystore.jks
-            export ANDROID_KEYSTORE_PATH="upload-keystore.jks"
+            export ANDROID_KEYSTORE_PATH="$PWD/upload-keystore.jks"
           fi
           ./gradlew bundleRelease
 

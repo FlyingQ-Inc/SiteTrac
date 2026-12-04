@@ -13,10 +13,10 @@ def envKeyPass = System.getenv('ANDROID_KEY_PASSWORD') ?: keystoreProps['keyPass
 def hasReleaseSigning = envKeystorePath && envKeystorePass && envKeyAlias && envKeyPass
 
 android {
-    namespace "com.sitetrac.app"
+    namespace "com.flyingq.sitetrac.app"
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.sitetrac.app"
+        applicationId "com.flyingq.sitetrac.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1

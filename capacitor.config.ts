@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.sitetrac.app',
+  appId: 'com.flyingq.sitetrac.app',
   appName: 'SiteTrac',
   webDir: 'dist',
   server: {

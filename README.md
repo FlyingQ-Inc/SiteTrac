@@ -41,7 +41,7 @@ npm run dev
 Serve `dist/` over HTTPS (or your local network/Tailscale) and open in Chrome/Brave on Android → **Menu → Add to Home screen / Install app**. Offline Service Worker, camera receipt capture, voice recording, Google Drive sync, and Web Share API all work out of the box.
 
 ### Option B — Native Android APK via Capacitor
-`capacitor.config.ts` is preconfigured (`com.sitetrac.app`). Once Android SDK + JDK are installed:
+`capacitor.config.ts` is preconfigured (`com.flyingq.sitetrac.app`). Once Android SDK + JDK are installed:
 ```bash
 npm install @capacitor/android
 npm run build
