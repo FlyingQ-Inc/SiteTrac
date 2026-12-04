@@ -48,6 +48,7 @@ import {
 import { getGoogleSessionInfo } from '../services/google/googleAuth';
 import type { RawEmailAttachment } from '../services/parsers/deterministicParser';
 import { parseReceiptImageWithGemini } from '../services/parsers/geminiParser';
+import { hasActiveCloudAiSession } from '../services/supabase/supabaseClient';
 import {
   buildExpensePacketFilename,
   exportExpensePacketPdfBlob,
@@ -293,7 +294,8 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
       let parsedNotes: string | undefined;
 
       const primaryAtt = attachments.find((a) => a.blob);
-      if (primaryAtt?.blob && settings.geminiApiKey.trim() && navigator.onLine) {
+      const hasAi = Boolean(settings.geminiApiKey.trim()) || (await hasActiveCloudAiSession());
+      if (primaryAtt?.blob && hasAi && navigator.onLine) {
         try {
           const parsed = await parseReceiptImageWithGemini(primaryAtt.blob, allSiteNames, settings);
           if (parsed.amount > 0) parsedAmount = parsed.amount;

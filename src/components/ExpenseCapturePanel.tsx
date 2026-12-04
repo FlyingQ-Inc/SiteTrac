@@ -139,6 +139,7 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
     setParsing(true);
     setErrorMsg(null);
     setStatusMsg(null);
+    let savedDocFilename: string | undefined;
     try {
       const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
       // Save receipt photo or PDF folio immediately offline in the project's Documents vault
@@ -148,8 +149,10 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
         file,
         filename: file.name || (isPdf ? `folio-${Date.now()}.pdf` : `receipt-${Date.now()}.jpg`),
       });
+      savedDocFilename = doc.filename;
       setReceiptDocumentId(doc.id);
       setReceiptPreviewName(doc.filename);
+      setInputMethod('image');
 
       const settings = await getSettings();
       const res = await parseExpenseHybrid({ imageBlob: file }, siteNames, settings);
@@ -164,7 +167,15 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
         res.warning,
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Receipt parsing failed');
+      const reason = err instanceof Error ? err.message : 'Receipt parsing failed';
+      if (savedDocFilename) {
+        setStatusMsg(
+          `Attached "${savedDocFilename}" — enter vendor & amount below and click Save.`,
+        );
+        setErrorMsg(`Auto-read skipped: ${reason}`);
+      } else {
+        setErrorMsg(reason);
+      }
     } finally {
       setParsing(false);
     }

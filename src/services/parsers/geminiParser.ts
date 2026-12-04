@@ -75,6 +75,182 @@ function stripNulls(value: unknown): unknown {
   return value;
 }
 
+interface GeminiCandidatePart {
+  text?: string;
+  thought?: boolean;
+}
+
+interface GeminiCandidate {
+  finishReason?: string;
+  content?: { parts?: GeminiCandidatePart[] };
+}
+
+export function extractGeminiCandidateText(candidate?: GeminiCandidate): string {
+  const responseParts = candidate?.content?.parts ?? [];
+  const nonThought = responseParts
+    .filter((p) => !p.thought && typeof p.text === 'string')
+    .map((p) => p.text)
+    .join('')
+    .trim();
+  if (nonThought) return nonThought;
+  return responseParts
+    .map((p) => (typeof p.text === 'string' ? p.text : ''))
+    .join('')
+    .trim();
+}
+
+export function parseGeminiJsonText(rawText: string): unknown {
+  const cleaned = rawText
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch (err) {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+    }
+    throw err;
+  }
+}
+
+function coerceMoneyNumber(val: unknown): number | undefined {
+  if (typeof val === 'number' && Number.isFinite(val)) return Math.abs(val);
+  if (typeof val === 'string') {
+    const cleaned = val.replace(/[$,\s]/g, '').trim();
+    if (!cleaned) return undefined;
+    const parsed = Number.parseFloat(cleaned);
+    if (Number.isFinite(parsed)) return Math.abs(parsed);
+  }
+  return undefined;
+}
+
+const VALID_EXPENSE_CATEGORIES = new Set([
+  'airfare',
+  'lodging',
+  'rental_car',
+  'meals',
+  'fuel_parking',
+  'ground_transport',
+  'mileage',
+  'per_diem',
+  'supplies',
+  'other',
+]);
+
+const VALID_ENTRY_TYPES = new Set([
+  'charge',
+  'refund',
+  'travel_credit',
+  'change_fee',
+  'cancellation_fee',
+]);
+
+function normalizeCategory(val: unknown): string {
+  if (typeof val !== 'string') return 'other';
+  const lower = val.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (VALID_EXPENSE_CATEGORIES.has(lower)) return lower;
+  if (/flight|air/.test(lower)) return 'airfare';
+  if (/hotel|motel|lodg|inn|stay/.test(lower)) return 'lodging';
+  if (/rental|car_rent/.test(lower)) return 'rental_car';
+  if (/meal|food|dining|restaurant|coffee|lunch|dinner|breakfast/.test(lower)) return 'meals';
+  if (/fuel|gas|park|toll/.test(lower)) return 'fuel_parking';
+  if (/uber|lyft|taxi|transit|shuttle|transport/.test(lower)) return 'ground_transport';
+  if (/mile/.test(lower)) return 'mileage';
+  if (/per_diem|diem/.test(lower)) return 'per_diem';
+  if (/suppl|hardware|tool|material|equip/.test(lower)) return 'supplies';
+  return 'other';
+}
+
+function normalizeExpensePayload(raw: unknown): unknown {
+  const stripped = stripNulls(raw);
+  if (!stripped || typeof stripped !== 'object' || Array.isArray(stripped)) {
+    return stripped;
+  }
+  const obj = { ...(stripped as Record<string, unknown>) };
+  const vendor = typeof obj.vendor === 'string' && obj.vendor.trim() ? obj.vendor.trim() : 'Receipt';
+  const amount = coerceMoneyNumber(obj.amount) ?? 0;
+  const tax = coerceMoneyNumber(obj.tax);
+  const entryType =
+    typeof obj.entryType === 'string' && VALID_ENTRY_TYPES.has(obj.entryType)
+      ? obj.entryType
+      : 'charge';
+
+  return {
+    ...obj,
+    vendor,
+    amount,
+    ...(tax !== undefined ? { tax } : { tax: undefined }),
+    category: normalizeCategory(obj.category),
+    entryType,
+  };
+}
+
+/**
+ * Downscales large receipt photos to a crisp 1600px JPEG before sending to AI OCR.
+ * Keeps PDFs untouched and falls back cleanly when canvas/Image decoding is unavailable.
+ */
+async function prepareReceiptForAi(fileBlob: Blob): Promise<{ blob: Blob; mimeType: string }> {
+  const filename = ((fileBlob as File).name || '').toLowerCase();
+  const isPdf = fileBlob.type === 'application/pdf' || filename.endsWith('.pdf');
+  if (isPdf) {
+    return { blob: fileBlob, mimeType: 'application/pdf' };
+  }
+
+  const fallbackMime =
+    fileBlob.type && fileBlob.type.startsWith('image/') ? fileBlob.type : 'image/jpeg';
+
+  const shouldOptimize =
+    fileBlob.size > 500 * 1024 ||
+    !['image/jpeg', 'image/png', 'image/webp'].includes(fallbackMime);
+
+  if (
+    !shouldOptimize ||
+    typeof document === 'undefined' ||
+    typeof Image === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return { blob: fileBlob, mimeType: fallbackMime };
+  }
+
+  const objectUrl = URL.createObjectURL(fileBlob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image decode failed'));
+      el.src = objectUrl;
+    });
+
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+    const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return { blob: fileBlob, mimeType: fallbackMime };
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const compressed = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85),
+    );
+    if (compressed && compressed.size > 0 && (compressed.size < fileBlob.size || fileBlob.size > 2 * 1024 * 1024)) {
+      return { blob: compressed, mimeType: 'image/jpeg' };
+    }
+    return { blob: fileBlob, mimeType: fallbackMime };
+  } catch {
+    return { blob: fileBlob, mimeType: fallbackMime };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 async function callGeminiJson(
   parts: Array<Record<string, unknown>>,
   settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
@@ -85,53 +261,91 @@ async function callGeminiJson(
     throw new Error('Gemini API key is not configured.');
   }
   const model = settings.geminiModel || 'gemini-3.8-flash';
-  const payload = {
-    systemInstruction: {
-      parts: [{ text: options.systemInstruction || STRICT_SYSTEM_INSTRUCTION }],
-    },
-    contents: [{ role: 'user', parts }],
-    generationConfig: {
-      temperature: 0.1,
-      maxOutputTokens: options.maxOutputTokens,
-      responseMimeType: 'application/json',
-    },
+
+  const runOnce = async (
+    requestParts: Array<Record<string, unknown>>,
+    tokenLimit: number,
+  ): Promise<{ rawText: string; finishReason?: string }> => {
+    const payload = {
+      systemInstruction: {
+        parts: [{ text: options.systemInstruction || STRICT_SYSTEM_INSTRUCTION }],
+      },
+      contents: [{ role: 'user', parts: requestParts }],
+      generationConfig: {
+        temperature: 0.1,
+        maxOutputTokens: tokenLimit,
+        responseMimeType: 'application/json',
+      },
+    };
+
+    const aiStudioUrl = `${GEMINI_BASE}/${encodeURIComponent(model)}:generateContent`;
+    let res = await fetchGeminiEndpoint(aiStudioUrl, apiKey, payload);
+
+    // Google's newer AQ. keys can be either AI Studio or Vertex AI Express keys.
+    // If AI Studio rejects an AQ. key (including 402 when GCP credits sit on Vertex), retry Vertex AI Express.
+    if (
+      !res.ok &&
+      apiKey.startsWith('AQ.') &&
+      (res.status === 400 || res.status === 401 || res.status === 402 || res.status === 403)
+    ) {
+      const vertexUrl = `${VERTEX_EXPRESS_BASE}/${encodeURIComponent(model)}:generateContent`;
+      const vertexRes = await fetchGeminiEndpoint(vertexUrl, apiKey, payload);
+      if (vertexRes.ok) {
+        res = vertexRes;
+      }
+    }
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`Gemini API error (${res.status}): ${body.slice(0, 220)}`);
+    }
+
+    const data = (await res.json()) as {
+      candidates?: GeminiCandidate[];
+    };
+    const firstCandidate = data.candidates?.[0];
+    return {
+      rawText: extractGeminiCandidateText(firstCandidate),
+      finishReason: firstCandidate?.finishReason,
+    };
   };
 
-  const aiStudioUrl = `${GEMINI_BASE}/${encodeURIComponent(model)}:generateContent`;
-  let res = await fetchGeminiEndpoint(aiStudioUrl, apiKey, payload);
-
-  // Google's newer AQ. keys can be either AI Studio or Vertex AI Express keys.
-  // If AI Studio rejects an AQ. key (including 402 when GCP credits sit on Vertex), retry Vertex AI Express.
-  if (
-    !res.ok &&
-    apiKey.startsWith('AQ.') &&
-    (res.status === 400 || res.status === 401 || res.status === 402 || res.status === 403)
-  ) {
-    const vertexUrl = `${VERTEX_EXPRESS_BASE}/${encodeURIComponent(model)}:generateContent`;
-    const vertexRes = await fetchGeminiEndpoint(vertexUrl, apiKey, payload);
-    if (vertexRes.ok) {
-      res = vertexRes;
+  let attempt = await runOnce(parts, options.maxOutputTokens);
+  if (attempt.rawText) {
+    try {
+      return parseGeminiJsonText(attempt.rawText);
+    } catch {
+      // Retry once with higher token budget in case thinking tokens triggered MAX_TOKENS truncation
     }
   }
 
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`Gemini API error (${res.status}): ${body.slice(0, 220)}`);
-  }
+  const retryLimit = Math.min(Math.max(options.maxOutputTokens * 2, 4096), 8192);
+  attempt = await runOnce(
+    [
+      ...parts,
+      {
+        text: 'Return ONLY a complete, valid, compact single-line JSON object with all strings properly closed.',
+      },
+    ],
+    retryLimit,
+  );
 
-  const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!rawText) {
+  if (!attempt.rawText) {
     throw new Error('Gemini returned an empty response.');
   }
 
-  const cleaned = rawText
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/, '')
-    .trim();
-  return JSON.parse(cleaned);
+  try {
+    return parseGeminiJsonText(attempt.rawText);
+  } catch {
+    if (attempt.finishReason === 'MAX_TOKENS') {
+      throw new Error(
+        'AI response was truncated before finishing JSON. Try a clearer photo or enter the amount manually.',
+      );
+    }
+    throw new Error(
+      'AI could not produce valid structured data from this file. Try a clearer photo or enter the amount manually.',
+    );
+  }
 }
 
 /**
@@ -323,16 +537,16 @@ export async function parseReceiptImageWithGemini(
   siteNames: string[],
   settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
 ): Promise<ParsedExpense> {
-  assertBlobSizeLimit(fileBlob, AI_LIMITS.maxDocumentBytes, 'Receipt file');
   assertInteractiveAiQuota();
 
-  const base64 = await blobToBase64(fileBlob);
-  const mimeType =
-    fileBlob.type ||
-    ((fileBlob as File).name?.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
+  const prepared = await prepareReceiptForAi(fileBlob);
+  assertBlobSizeLimit(prepared.blob, AI_LIMITS.maxDocumentBytes, 'Receipt file');
+
+  const base64 = await blobToBase64(prepared.blob);
+  const mimeType = prepared.mimeType;
   const prompt = `Extract the expense / receipt / hotel folio / invoice details from this ${
     mimeType === 'application/pdf' ? 'PDF document' : 'receipt image'
-  } and return ONLY valid JSON:
+  } and return ONLY compact single-line valid JSON:
 {
   "vendor": string (merchant, hotel property, rental car agency, or airline name),
   "date": "YYYY-MM-DD" (optional, checkout/invoice/transaction date),
@@ -367,7 +581,7 @@ export async function parseReceiptImageWithGemini(
       ),
     settings,
   );
-  const parsed = ParsedExpenseSchema.parse(stripNulls(json));
+  const parsed = ParsedExpenseSchema.parse(normalizeExpensePayload(json));
   return {
     ...parsed,
     vendor: clampText(parsed.vendor, 80) || 'Receipt',

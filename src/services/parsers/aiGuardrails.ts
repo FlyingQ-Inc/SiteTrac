@@ -15,11 +15,11 @@ export const AI_LIMITS = {
   maxExpenseTextChars: 500,
   maxEmailBodyChars: 8000,
   maxOutputTokens: {
-    keyTest: 48,
-    voiceCommand: 256,
-    expense: 280,
-    receiptDoc: 320,
-    email: 640,
+    keyTest: 256,
+    voiceCommand: 1024,
+    expense: 1024,
+    receiptDoc: 2048,
+    email: 2048,
   },
   interactiveRateLimit: {
     maxPerMinute: 12,

@@ -8,6 +8,10 @@ import {
   resetInteractiveRateLimiter,
   SAFE_OUT_OF_SCOPE_MESSAGE,
 } from '../src/services/parsers/aiGuardrails';
+import {
+  extractGeminiCandidateText,
+  parseReceiptImageWithGemini,
+} from '../src/services/parsers/geminiParser';
 import { parseExpenseHybrid } from '../src/services/parsers/hybridParser';
 import {
   parseVoiceCommandDeterministic,
@@ -158,5 +162,83 @@ describe('AI parser guardrails and anti-jailbreak protection', () => {
       expect(() => assertInteractiveAiQuota(start + i * 1000)).not.toThrow();
     }
     expect(() => assertInteractiveAiQuota(start + 20_000)).toThrow(/too many ai requests/i);
+  });
+
+  it('skips Gemini thought parts and recovers from MAX_TOKENS truncated receipt JSON', async () => {
+    expect(
+      extractGeminiCandidateText({
+        content: {
+          parts: [
+            { thought: true, text: 'Reading the receipt total and merchant name...' },
+            { text: '{"vendor":"Shell","amount":54.25,"category":"fuel_parking"}' },
+          ],
+        },
+      }),
+    ).toBe('{"vendor":"Shell","amount":54.25,"category":"fuel_parking"}');
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                finishReason: 'MAX_TOKENS',
+                content: {
+                  parts: [{ text: '{\n  "vendor": "The Home Depot #05' }],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                finishReason: 'STOP',
+                content: {
+                  parts: [
+                    { thought: true, text: 'Extracting total from receipt...' },
+                    {
+                      text: JSON.stringify({
+                        vendor: 'The Home Depot #0512',
+                        date: '2026-12-04',
+                        amount: '$84.90',
+                        tax: '6.40',
+                        category: 'hardware',
+                        notes: 'Conduit fittings',
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
+    const fakePhoto = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], {
+      type: 'image/jpeg',
+    });
+    const parsed = await parseReceiptImageWithGemini(fakePhoto, ['Midland Substation'], {
+      geminiApiKey: 'AIza-test-key',
+      geminiModel: 'gemini-3.5-flash-lite',
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const firstBody = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body));
+    const retryBody = JSON.parse(String(fetchSpy.mock.calls[1][1]?.body));
+    expect(firstBody.generationConfig.maxOutputTokens).toBe(AI_LIMITS.maxOutputTokens.receiptDoc);
+    expect(retryBody.generationConfig.maxOutputTokens).toBeGreaterThan(
+      firstBody.generationConfig.maxOutputTokens,
+    );
+    expect(parsed.vendor).toBe('The Home Depot #0512');
+    expect(parsed.amount).toBe(84.9);
+    expect(parsed.tax).toBe(6.4);
+    expect(parsed.category).toBe('supplies');
   });
 });
