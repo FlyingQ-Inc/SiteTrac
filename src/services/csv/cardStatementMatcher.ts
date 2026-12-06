@@ -9,7 +9,7 @@ export interface CardStatementRow {
   id: string;
   date: string; // YYYY-MM-DD
   vendor: string;
-  amount: number; // Positive for charge
+  amount: number; // Absolute amount; isCredit determines direction
   isCredit: boolean;
   rawCategory?: string;
   suggestedCategory: ExpenseCategory;
@@ -270,7 +270,8 @@ export function matchStatementToProject(
   siteTrip: Pick<SiteTrip, 'startDate' | 'endDate'>,
   windowPadDays = 3,
 ): StatementMatchReport {
-  const activeExpenses = projectExpenses.filter((e) => !e.deletedAt);
+  // Supplier travel credits reduce job cost but are not credits posted to a card.
+  const activeExpenses = projectExpenses.filter((e) => !e.deletedAt && e.entryType !== 'travel_credit');
   const usedExpenseIds = new Set<string>();
 
   const startMs = new Date(siteTrip.startDate).getTime() - windowPadDays * 86_400_000;
@@ -288,7 +289,7 @@ export function matchStatementToProject(
     // 1. Try exact amount match (±$0.05) within ±5 days (handles card posting delay)
     let bestExact: { exp: Expense; score: number } | null = null;
     for (const exp of activeExpenses) {
-      if (usedExpenseIds.has(exp.id)) continue;
+      if (usedExpenseIds.has(exp.id) || (exp.entryType === 'refund') !== row.isCredit) continue;
       if (Math.abs(exp.amount - row.amount) > 0.05) continue;
       const d = daysApart(exp.date, row.date);
       if (d > 5) continue;
@@ -313,7 +314,7 @@ export function matchStatementToProject(
     // 2. Try same-vendor near-date match with tip/tax adjustment (within 30%)
     let bestNear: { exp: Expense; score: number } | null = null;
     for (const exp of activeExpenses) {
-      if (usedExpenseIds.has(exp.id)) continue;
+      if (usedExpenseIds.has(exp.id) || (exp.entryType === 'refund') !== row.isCredit) continue;
       const d = daysApart(exp.date, row.date);
       if (d > 4) continue;
       const vScore = vendorScore(exp.vendor, row.vendor);
