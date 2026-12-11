@@ -185,7 +185,7 @@ export const EmailImportView: React.FC<EmailImportViewProps> = ({
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-4 sm:p-6">
       <div>
-        <h1 className="text-xl font-bold text-white">Email Sync &amp; PDF Folio Import</h1>
+        <h1 className="text-xl font-bold text-white">Email import</h1>
         <p className="mt-1 text-xs text-slate-400">
           SiteTrac scans Gmail for receipts, attached PDF hotel folios/rental receipts (automatically saving the PDF and logging Costs), and tracks travel schedule changes &amp; cancellations.
         </p>
@@ -199,7 +199,7 @@ export const EmailImportView: React.FC<EmailImportViewProps> = ({
               <Mail className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white">Gmail Auto-Import &amp; Folio Scanner</h2>
+              <h2 className="text-sm font-semibold text-white">Gmail bookings and hotel bills</h2>
               <p className="text-xs text-slate-400">
                 {googleSession.connected
                   ? `Connected as ${googleSession.email || 'Google Account'}`

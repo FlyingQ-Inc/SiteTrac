@@ -173,6 +173,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   const [showHistory, setShowHistory] = useState(false);
   const [expandedRevId, setExpandedRevId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [showExportMenu, setShowExportMenu] = useState(false);
   const [notesDraft, setNotesDraft] = useState(siteTrip.notes);
   const [notesSavedAt, setNotesSavedAt] = useState<string | null>(null);
   const [previewSheet, setPreviewSheet] = useState<{
@@ -582,8 +583,8 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   return (
     <div className="flex h-full flex-col">
       {/* Header */}
-      <div className="border-b border-slate-800 bg-slate-900/70 px-5 py-5 sm:px-7">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="border-b border-slate-800 bg-slate-900/70 px-4 py-4 sm:px-7 sm:py-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-3">
             {onBack && (
               <button
@@ -596,7 +597,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
             )}
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-2xl font-bold tracking-tight text-white">{siteTrip.siteName}</h1>
+                <h1 className="text-xl font-bold tracking-tight text-white sm:text-2xl">{siteTrip.siteName}</h1>
                 {siteTrip.clientName && (
                   <span className="rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-0.5 text-xs font-medium text-violet-300">
                     {siteTrip.clientName}
@@ -619,26 +620,70 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
           </div>
 
           <div className="no-print flex flex-wrap items-center gap-2">
-            <button
-              disabled={exportingPdf}
-              onClick={() => void handleExportPdfPacket()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-sky-500 disabled:opacity-50"
-              title="Export 1-click Combined PDF Expense Packet (summary cover sheet + all attached receipt photos & PDF folios)"
-            >
-              {exportingPdf ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <FileDown className="h-3.5 w-3.5" />
+            <div className="relative">
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={() => setShowExportMenu((v) => !v)}
+                aria-expanded={showExportMenu}
+                aria-controls="export-options"
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-sky-500 disabled:opacity-50"
+              >
+                {exportingPdf ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileDown className="h-3.5 w-3.5" />
+                )}
+                Export
+              </button>
+              {showExportMenu && (
+                <button
+                  type="button"
+                  aria-label="Close export menu"
+                  tabIndex={-1}
+                  className="fixed inset-0 z-20 cursor-default"
+                  onClick={() => setShowExportMenu(false)}
+                />
               )}
-              PDF Packet
-            </button>
-            <button
-              onClick={() => void handleExportExcel()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-500"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5" />
-              Export .xlsx
-            </button>
+              {showExportMenu && (
+                <div
+                  id="export-options"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setShowExportMenu(false);
+                  }}
+                  className="fixed inset-x-4 bottom-24 z-30 sm:absolute sm:inset-x-auto sm:right-0 sm:bottom-auto sm:mt-2 sm:w-64 overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      void handleExportPdfPacket();
+                    }}
+                    className="flex w-full items-start gap-2.5 px-3.5 py-3 text-left hover:bg-slate-800"
+                  >
+                    <FileDown className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+                    <span>
+                      <span className="block text-sm font-semibold text-white">PDF expense packet</span>
+                      <span className="block text-xs text-slate-400">Summary plus every receipt and hotel bill</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      void handleExportExcel();
+                    }}
+                    className="flex w-full items-start gap-2.5 border-t border-slate-800 px-3.5 py-3 text-left hover:bg-slate-800"
+                  >
+                    <FileSpreadsheet className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                    <span>
+                      <span className="block text-sm font-semibold text-white">Excel expense report</span>
+                      <span className="block text-xs text-slate-400">Formatted .xlsx for your boss or accounting</span>
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
             <button
               onClick={() => setShowEditSite(true)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white"
@@ -662,63 +707,6 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
           </div>
         </div>
 
-        {/* Project KPI strip */}
-        <div className="no-print mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-          <button
-            type="button"
-            onClick={() => setTab('expenses')}
-            className="rounded-xl border border-slate-800/90 bg-slate-950/60 px-3.5 py-2.5 text-left transition hover:border-slate-700"
-          >
-            <div className="text-[11px] font-medium text-slate-400">Net Project Cost</div>
-            <div className="mt-0.5 font-mono text-base font-bold text-emerald-400">
-              {fmtMoney(financials.netJobTotal)}
-            </div>
-          </button>
-          <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 px-3.5 py-2.5">
-            <div className="text-[11px] font-medium text-slate-400">
-              {siteTrip.budget && siteTrip.budget > 0 ? 'Budget Remaining' : 'Cost Entries'}
-            </div>
-            {siteTrip.budget && siteTrip.budget > 0 ? (
-              <div
-                className={`mt-0.5 font-mono text-base font-bold ${
-                  siteTrip.budget - financials.netJobTotal < 0 ? 'text-rose-400' : 'text-slate-100'
-                }`}
-              >
-                {fmtMoney(siteTrip.budget - financials.netJobTotal)}
-              </div>
-            ) : (
-              <div className="mt-0.5 font-mono text-base font-bold text-slate-100">
-                {expenses.length}
-                {reviewQueue.length > 0 && (
-                  <span className="ml-1.5 font-sans text-xs font-medium text-amber-300">
-                    ({reviewQueue.length} review)
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => setTab('documents')}
-            className="rounded-xl border border-slate-800/90 bg-slate-950/60 px-3.5 py-2.5 text-left transition hover:border-slate-700"
-          >
-            <div className="text-[11px] font-medium text-slate-400">Docs &amp; Folios</div>
-            <div className="mt-0.5 font-mono text-base font-bold text-slate-100">
-              {documents.length}
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('itinerary')}
-            className="rounded-xl border border-slate-800/90 bg-slate-950/60 px-3.5 py-2.5 text-left transition hover:border-slate-700"
-          >
-            <div className="text-[11px] font-medium text-slate-400">Travel Legs</div>
-            <div className="mt-0.5 font-mono text-base font-bold text-slate-100">
-              {activeBookings.length}
-            </div>
-          </button>
-        </div>
-
         {/* Toast banner */}
         {toast && (
           <div className="mt-3 rounded-xl border border-sky-500/35 bg-sky-500/10 px-3.5 py-2.5 text-xs font-medium text-sky-200">
@@ -726,37 +714,50 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
           </div>
         )}
 
-        {/* Sub-tabs: Project tracking first (Costs, Docs, Notes), Travel & Itinerary as subset */}
-        <div className="no-print mt-4 inline-flex max-w-full gap-1 overflow-x-auto rounded-xl border border-slate-800/80 bg-slate-950/60 p-1">
+        {/* Project sections: four equal tabs that fit on a phone */}
+        <div
+          aria-label="Project sections"
+          className="no-print mt-4 grid grid-cols-4 gap-1 rounded-xl border border-slate-800/80 bg-slate-950/60 p-1 sm:max-w-xl"
+        >
           {(
             [
-              [
-                'expenses',
-                `Costs${reviewQueue.length > 0 ? ` • ${reviewQueue.length}!` : ''}`,
-                Receipt,
-              ],
-              ['documents', `Docs & Excel (${documents.length})`, FileSpreadsheet],
+              ['expenses', 'Costs', Receipt, reviewQueue.length, true],
               [
                 'notes',
-                checklist.length > 0
-                  ? `Notes & Checklist (${completedChecklistCount}/${checklist.length})`
-                  : 'Notes & Checklist',
+                'Notes',
                 FileText,
+                checklist.length - completedChecklistCount,
+                false,
               ],
-              ['itinerary', `Travel & Itinerary (${activeBookings.length})`, Plane],
+              ['documents', 'Docs', FileSpreadsheet, documents.length, false],
+              ['itinerary', 'Travel', Plane, activeBookings.length, false],
             ] as const
-          ).map(([id, label, TabIcon]) => (
+          ).map(([id, label, TabIcon, count, isAlert]) => (
             <button
               key={id}
+              aria-pressed={tab === id}
               onClick={() => setTab(id)}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+              className={`relative inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-1.5 py-2 text-xs font-semibold transition ${
                 tab === id
                   ? 'bg-sky-600 text-white shadow-xs'
                   : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
               }`}
             >
-              <TabIcon className="h-3.5 w-3.5" />
+              <TabIcon className="hidden h-3.5 w-3.5 sm:block" />
               {label}
+              {count > 0 && (
+                <span
+                  className={`rounded-full px-1.5 text-[10px] font-bold ${
+                    isAlert
+                      ? 'bg-amber-500 text-slate-950'
+                      : tab === id
+                        ? 'bg-white/20'
+                        : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  {count}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -1067,6 +1068,15 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                     -{fmtMoney(financials.refunds + financials.travelCredits)} refunds/credits
                   </p>
                 )}
+                {siteTrip.budget && siteTrip.budget > 0 ? (
+                  <p
+                    className={`mt-0.5 text-[11px] font-medium ${
+                      siteTrip.budget - financials.netJobTotal < 0 ? 'text-rose-400' : 'text-slate-300'
+                    }`}
+                  >
+                    {fmtMoney(siteTrip.budget - financials.netJobTotal)} of {fmtMoney(siteTrip.budget)} budget left
+                  </p>
+                ) : null}
               </div>
               <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5">
                 <p className="text-xs text-amber-300">Reimbursable (Personal)</p>

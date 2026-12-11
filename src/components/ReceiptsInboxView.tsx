@@ -163,9 +163,9 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-4 sm:p-6">
       <div>
-        <h1 className="text-xl font-bold text-white">Receipts Inbox &amp; Review</h1>
+        <h1 className="text-xl font-bold text-white">Inbox</h1>
         <p className="mt-1 text-xs text-slate-400">
-          Sort unclassified receipts into Projects first to keep your inbox clear, or log a quick receipt below.
+          Receipts that need a project, and booking changes that need a decision.
         </p>
       </div>
 

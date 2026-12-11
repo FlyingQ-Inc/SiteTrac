@@ -56,6 +56,10 @@ interface FloatingVoiceButtonProps {
   activeProjectId: string | null;
   onNavigateView: (view: 'sites' | 'review' | 'sync' | 'settings') => void;
   onOpenProject: (projectId: string, tab?: ProjectDetailTab) => void;
+  /** Hide the floating mic; the assistant is opened from the Capture sheet instead. */
+  hideFab?: boolean;
+  /** Increment to open the assistant and start listening. */
+  openSignal?: number;
 }
 
 export const FloatingVoiceButton: React.FC<FloatingVoiceButtonProps> = ({
@@ -66,6 +70,8 @@ export const FloatingVoiceButton: React.FC<FloatingVoiceButtonProps> = ({
   activeProjectId,
   onNavigateView,
   onOpenProject,
+  hideFab = false,
+  openSignal = 0,
 }) => {
   const [open, setOpen] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -384,6 +390,16 @@ export const FloatingVoiceButton: React.FC<FloatingVoiceButtonProps> = ({
     setOpen(false);
   };
 
+  // Opened from outside (the Capture sheet's Voice choice)
+  const lastOpenSignalRef = useRef(openSignal);
+  useEffect(() => {
+    if (openSignal === lastOpenSignalRef.current) return;
+    lastOpenSignalRef.current = openSignal;
+    if (!open) handleOpenOrToggle();
+    else if (!recording && !processing) void startListening();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openSignal]);
+
   const handleCancel = () => {
     cancelRecordingRef.current = true;
     stopHardware();
@@ -423,7 +439,7 @@ export const FloatingVoiceButton: React.FC<FloatingVoiceButtonProps> = ({
     };
     await db.expenses.put(record);
     const destName =
-      projects.find((p) => p.id === expenseDraft.targetProjectId)?.siteName ?? 'Receipts Inbox';
+      projects.find((p) => p.id === expenseDraft.targetProjectId)?.siteName ?? 'Inbox';
     setExpenseDraft(null);
     setOpen(false);
     flashToast(`Saved ${record.vendor} ($${record.amount.toFixed(2)}) to ${destName}`);
@@ -689,7 +705,7 @@ export const FloatingVoiceButton: React.FC<FloatingVoiceButtonProps> = ({
                     }
                     className="col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
                   >
-                    <option value={UNCLASSIFIED_SITE_ID}>Receipts Inbox (Unclassified)</option>
+                    <option value={UNCLASSIFIED_SITE_ID}>Inbox (no project yet)</option>
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>
                         Project: {p.siteName}
@@ -797,6 +813,7 @@ export const FloatingVoiceButton: React.FC<FloatingVoiceButtonProps> = ({
       )}
 
       {/* Global Floating Voice Action Button */}
+      {!hideFab && (
       <button
         type="button"
         onClick={handleOpenOrToggle}
@@ -822,6 +839,7 @@ export const FloatingVoiceButton: React.FC<FloatingVoiceButtonProps> = ({
           <Mic className="h-5 w-5" />
         )}
       </button>
+      )}
     </>
   );
 };

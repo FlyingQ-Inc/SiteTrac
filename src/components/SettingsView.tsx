@@ -39,7 +39,12 @@ import { runBidirectionalSync } from '../services/sync/syncEngine';
 import type { AppSettings } from '../types/models';
 import { CloudAccountCard } from './CloudAccountCard';
 
-export const SettingsView: React.FC = () => {
+interface SettingsViewProps {
+  /** Rendered right under the page title (the Email import entry point). */
+  topSlot?: React.ReactNode;
+}
+
+export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [googleSession, setGoogleSession] = useState(getGoogleSessionInfo());
   const [msSession, setMsSession] = useState(getMicrosoftSessionInfo());
@@ -175,11 +180,13 @@ export const SettingsView: React.FC = () => {
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-4 sm:p-6">
       <div>
-        <h1 className="text-xl font-bold text-white">Settings &amp; Sync</h1>
+        <h1 className="text-xl font-bold text-white">Settings</h1>
         <p className="mt-1 text-xs text-slate-400">
-          Offline-first on every device, with optional SiteTrac Cloud sync &amp; server-guarded AI or your own Google Drive &amp; BYOK keys.
+          Everything works offline. Sign in or connect Google to sync between your phone and computer.
         </p>
       </div>
+
+      {topSlot}
 
       {/* 0. SiteTrac Cloud Account (Supabase Auth + Postgres Sync + Private Receipt Vault + AI Proxy) */}
       <CloudAccountCard />

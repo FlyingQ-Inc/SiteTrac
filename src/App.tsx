@@ -3,14 +3,15 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertTriangle,
   ArrowRight,
-  Briefcase,
   ChevronDown,
   ChevronRight,
   Cloud,
   History,
+  House,
   Inbox,
   Loader2,
   Mail,
+  MapPin,
   Moon,
   Plus,
   Search,
@@ -21,6 +22,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { createId, db, moveExpensesToSiteDb, nowIso } from './db/database';
+import { CaptureSheet } from './components/CaptureSheet';
 import { EmailImportView } from './components/EmailImportView';
 import { FloatingVoiceButton } from './components/FloatingVoiceButton';
 import { ReceiptsInboxView } from './components/ReceiptsInboxView';
@@ -48,12 +50,35 @@ import {
 import {
   computeSiteFinancials,
   isCurrentSiteTrip,
+  localTodayYmd,
   splitSitesByTimeframe,
   UNCLASSIFIED_SITE_ID,
   type SiteTrip,
 } from './types/models';
 
 type NavView = 'sites' | 'sync' | 'review' | 'settings';
+
+function ymdToUtcMs(ymd: string): number {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return Date.UTC(y, (m || 1) - 1, d || 1);
+}
+
+/** "Day 3 of 4" while on site, "Starts in 5 days" before. */
+function siteTimingLabel(site: SiteTrip, today: string): string {
+  const dayMs = 86_400_000;
+  const start = ymdToUtcMs(site.startDate);
+  const end = ymdToUtcMs(site.endDate);
+  const now = ymdToUtcMs(today);
+  if (now < start) {
+    if (site.status === 'active') return `Scheduled ${site.startDate}`;
+    const days = Math.round((start - now) / dayMs);
+    return days === 1 ? 'Starts tomorrow' : `Starts in ${days} days`;
+  }
+  if (now > end) return `Past end date (${site.endDate})`;
+  const total = Math.max(1, Math.round((end - start) / dayMs) + 1);
+  const day = Math.min(total, Math.round((now - start) / dayMs) + 1);
+  return `Day ${day} of ${total}`;
+}
 
 export const App: React.FC = () => {
   const [nav, setNav] = useState<NavView>('sites');
@@ -69,7 +94,28 @@ export const App: React.FC = () => {
   const [syncState, setSyncState] = useState<AutoSyncState>(getAutoSyncState());
   const [googleConnected, setGoogleConnected] = useState(getGoogleSessionInfo().connected);
   const [theme, setThemeState] = useState<ThemeMode>(getTheme());
-  const [showPastSection, setShowPastSection] = useState(true);
+  const [showPastSection, setShowPastSection] = useState(false);
+  const [showCapture, setShowCapture] = useState(false);
+  const [voiceSignal, setVoiceSignal] = useState(0);
+  // Destination picked in Capture for the next voice session (null = Unsorted, undefined = none)
+  const [voiceProjectId, setVoiceProjectId] = useState<string | null | undefined>(undefined);
+  // Local date, refreshed after midnight and when the app comes back to the foreground
+  const [today, setToday] = useState(localTodayYmd());
+
+  useEffect(() => {
+    const refresh = () => setToday(localTodayYmd());
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
+
+  // A Capture-chosen voice destination only lasts until you navigate somewhere else
+  useEffect(() => {
+    setVoiceProjectId(undefined);
+  }, [nav, selectedSiteId]);
   const [quickAssignTarget, setQuickAssignTarget] = useState<Record<string, string>>({});
   const [quickAssignBusyId, setQuickAssignBusyId] = useState<string | null>(null);
 
@@ -169,10 +215,22 @@ export const App: React.FC = () => {
   }, [visibleSites, search]);
 
   const { currentAndUpcoming, past } = useMemo(
-    () => splitSitesByTimeframe(filteredSites),
-    [filteredSites],
+    () => splitSitesByTimeframe(filteredSites, today),
+    [filteredSites, today],
   );
   const demoSiteCount = useMemo(() => sites.filter(isDemoSite).length, [sites]);
+
+  // The project you're on now (or the next one), independent of the sidebar search filter
+  const heroSite = useMemo(() => {
+    const { currentAndUpcoming: upcoming } = splitSitesByTimeframe(visibleSites, today);
+    return upcoming.find((s) => isCurrentSiteTrip(s, today)) ?? upcoming[0];
+  }, [visibleSites, today]);
+  const heroIsCurrent = heroSite ? isCurrentSiteTrip(heroSite, today) : false;
+  const otherUpcoming = useMemo(
+    () => currentAndUpcoming.filter((s) => s.id !== heroSite?.id),
+    [currentAndUpcoming, heroSite],
+  );
+  const changeReviewCount = Math.max(0, pendingReviews.length - unclassifiedReceipts.length);
 
   const handleRemoveDemoSites = async () => {
     const currentSelected = selectedSiteId ? siteMap.get(selectedSiteId) : undefined;
@@ -243,19 +301,29 @@ export const App: React.FC = () => {
 
         {/* Nav links */}
         <nav className="space-y-1 p-3">
+          <button
+            type="button"
+            onClick={() => setShowCapture(true)}
+            className="mb-2 flex w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-3 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-sky-500"
+          >
+            <Plus className="h-4 w-4" />
+            Capture
+          </button>
           {(
             [
-              ['sites', 'Projects', Briefcase, 0],
-              ['review', 'Receipts Inbox', Inbox, pendingReviews.length],
-              ['sync', 'Email & Folio Sync', Mail, 0],
-              ['settings', 'Settings & Auto-Sync', Settings, 0],
+              ['sites', 'Home', House, 0],
+              ['review', 'Inbox', Inbox, pendingReviews.length],
+              ['settings', 'Settings', Settings, 0],
             ] as const
           ).map(([id, label, Icon, badge]) => (
             <button
               key={id}
-              onClick={() => setNav(id)}
+              onClick={() => {
+                if (id === 'sites') setSelectedSiteId(null);
+                setNav(id);
+              }}
               className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm font-medium transition ${
-                nav === id
+                nav === id || (id === 'settings' && nav === 'sync')
                   ? 'bg-sky-600/20 text-sky-300'
                   : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
               }`}
@@ -459,15 +527,18 @@ export const App: React.FC = () => {
                 Reconnect
               </button>
             )}
-            {nav === 'sites' && !selectedSite && (
-              <button
-                onClick={() => setShowNewSite(true)}
-                className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1.5 text-xs font-medium text-white"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                New Project
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setNav('settings')}
+              className={`rounded-lg border p-1.5 ${
+                nav === 'settings' || nav === 'sync'
+                  ? 'border-sky-500/50 text-sky-300'
+                  : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:text-white'
+              }`}
+              aria-label="Settings"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
           </div>
         </header>
 
@@ -484,71 +555,108 @@ export const App: React.FC = () => {
           )}
 
           {nav === 'sites' && !selectedSite && (
-            <div className="mx-auto max-w-5xl space-y-6 p-5 sm:p-8">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h1 className="text-2xl font-bold tracking-tight text-white">Projects</h1>
-                  <p className="mt-1 text-sm text-slate-400">
-                    Track project costs, PDF folios &amp; receipts, manuscripts, site notes, and trip itineraries.
-                  </p>
-                </div>
-                <button
-                  onClick={() => setShowNewSite(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-sky-500"
-                >
-                  <Plus className="h-4 w-4" />
-                  New Project
-                </button>
-              </div>
-
-              {/* Calm Portfolio Overview Strip */}
-              {visibleSites.length > 0 && (() => {
-                const totalNetCosts = visibleSites.reduce((sum, s) => {
-                  const fin = computeSiteFinancials(allExpenses.filter((e) => e.siteTripId === s.id));
-                  return sum + fin.netJobTotal;
-                }, 0);
+            <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-8">
+              {/* TODAY: the project you're on, front and center */}
+              {heroSite && (() => {
+                const fin = computeSiteFinancials(allExpenses.filter((e) => e.siteTripId === heroSite.id));
+                const legs = allBookings.filter(
+                  (b) => b.siteTripId === heroSite.id && b.status !== 'cancelled',
+                ).length;
+                const docs = allDocuments.filter((d) => d.siteTripId === heroSite.id).length;
                 return (
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                    <div className="st-card rounded-2xl border border-slate-800 bg-slate-900/75 px-4 py-3.5">
-                      <div className="text-xs font-medium text-slate-400">Active &amp; Planned</div>
-                      <div className="mt-1 font-mono text-xl font-bold text-white">
-                        {currentAndUpcoming.length}
-                        <span className="ml-1.5 text-xs font-normal text-slate-500">
-                          / {visibleSites.length} total
-                        </span>
-                      </div>
+                  <section className="st-card rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-5">
+                    <div
+                      className={`flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider ${
+                        heroIsCurrent ? 'text-emerald-400' : 'text-sky-400'
+                      }`}
+                    >
+                      {heroIsCurrent && <span className="h-2 w-2 rounded-full bg-emerald-400" />}
+                      {heroIsCurrent ? 'On site now' : 'Next up'} · {siteTimingLabel(heroSite, today)}
+                      {isDemoSite(heroSite) && (
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">Demo</span>
+                      )}
                     </div>
-                    <div className="st-card rounded-2xl border border-slate-800 bg-slate-900/75 px-4 py-3.5">
-                      <div className="text-xs font-medium text-slate-400">Tracked Project Costs</div>
-                      <div className="mt-1 font-mono text-xl font-bold text-emerald-400">
-                        ${totalNetCosts.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <h1 className="mt-2 text-2xl font-bold tracking-tight text-white">{heroSite.siteName}</h1>
+                    <p className="mt-1 flex flex-wrap items-center gap-x-2 text-sm text-slate-400">
+                      {heroSite.jobCode && <span className="font-mono text-sky-300">{heroSite.jobCode}</span>}
+                      {heroSite.location && (
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="h-3.5 w-3.5" />
+                          {heroSite.location}
+                        </span>
+                      )}
+                      {heroSite.clientName && <span>{heroSite.clientName}</span>}
+                    </p>
+                    <div className="mt-4 grid grid-cols-3 gap-2">
+                      <div className="rounded-xl bg-slate-950/70 px-3 py-2.5">
+                        <div className="text-[11px] text-slate-400">Spent</div>
+                        <div className="font-mono text-base font-bold text-emerald-400">
+                          ${fin.netJobTotal.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-slate-950/70 px-3 py-2.5">
+                        <div className="text-[11px] text-slate-400">Docs</div>
+                        <div className="font-mono text-base font-bold text-slate-100">{docs}</div>
+                      </div>
+                      <div className="rounded-xl bg-slate-950/70 px-3 py-2.5">
+                        <div className="text-[11px] text-slate-400">Travel</div>
+                        <div className="font-mono text-base font-bold text-slate-100">{legs}</div>
                       </div>
                     </div>
                     <button
                       type="button"
-                      onClick={() => setNav('review')}
-                      className={`st-card col-span-2 rounded-2xl border px-4 py-3.5 text-left transition sm:col-span-1 ${
-                        pendingReviews.length > 0
-                          ? 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15'
-                          : 'border-slate-800 bg-slate-900/75 hover:border-slate-700'
-                      }`}
+                      onClick={() => setSelectedSiteId(heroSite.id)}
+                      className="mt-3 flex min-h-11 w-full items-center justify-between border-t border-slate-800 pt-3 text-sm font-semibold text-sky-300 hover:text-sky-200"
                     >
-                      <div className="text-xs font-medium text-slate-400">Receipts Inbox</div>
-                      <div
-                        className={`mt-1 font-mono text-xl font-bold ${
-                          pendingReviews.length > 0 ? 'text-amber-300' : 'text-slate-300'
-                        }`}
-                      >
-                        {pendingReviews.length}
-                        <span className="ml-1.5 font-sans text-xs font-normal text-slate-400">
-                          {pendingReviews.length === 1 ? 'needs review' : 'need review'}
-                        </span>
-                      </div>
+                      Open project
+                      <ChevronRight className="h-4 w-4" />
                     </button>
-                  </div>
+                  </section>
                 );
               })()}
 
+              <button
+                type="button"
+                onClick={() => setShowCapture(true)}
+                className="flex min-h-14 w-full items-center justify-center gap-2.5 rounded-2xl bg-sky-600 text-base font-bold text-white shadow-xs hover:bg-sky-500 lg:hidden"
+              >
+                <Plus className="h-5 w-5" />
+                Capture
+              </button>
+
+              {syncState.phase === 'needs_reconnect' && isOnline && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+                  <span>Google sign-in expired. Reconnect to keep Drive and Gmail syncing.</span>
+                  <button
+                    disabled={isAutoSyncBusy}
+                    onClick={() => void handleQuickSyncClick()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1 font-semibold text-slate-950 hover:bg-amber-400"
+                  >
+                    <Cloud className="h-3.5 w-3.5" />
+                    Reconnect
+                  </button>
+                </div>
+              )}
+
+              {/* NEEDS YOU */}
+              {(changeReviewCount > 0 || unclassifiedReceipts.length > 0) && (
+                <section className="space-y-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Needs you</h2>
+                  {changeReviewCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setNav('review')}
+                      className="flex min-h-12 w-full items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-left text-sm text-amber-200 hover:bg-amber-500/15"
+                    >
+                      <span className="flex items-center gap-2">
+                        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                        {changeReviewCount === 1
+                          ? '1 booking change or cost needs a look'
+                          : `${changeReviewCount} booking changes or costs need a look`}
+                      </span>
+                      <ArrowRight className="h-4 w-4 shrink-0" />
+                    </button>
+                  )}
               {/* Prominent Unclassified Receipts Quick-Resolve Panel (keeps inbox at zero) */}
               {unclassifiedReceipts.length > 0 && (
                 <section className="st-card rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4">
@@ -556,18 +664,15 @@ export const App: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <Inbox className="h-4 w-4 text-amber-400" />
                       <h2 className="text-sm font-semibold text-white">
-                        Unclassified Receipts ({unclassifiedReceipts.length})
+                        Receipts with no project ({unclassifiedReceipts.length})
                       </h2>
-                      <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-slate-950">
-                        Needs Project
-                      </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setNav('review')}
                       className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300 hover:underline"
                     >
-                      Open Full Inbox
+                      Open Inbox
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                   </div>
@@ -643,42 +748,14 @@ export const App: React.FC = () => {
                         onClick={() => setNav('review')}
                         className="text-xs font-medium text-amber-300 hover:underline"
                       >
-                        + {unclassifiedReceipts.length - 4} more in Receipts Inbox →
+                        + {unclassifiedReceipts.length - 4} more in Inbox
                       </button>
                     )}
                   </div>
                 </section>
               )}
 
-              {syncState.phase === 'needs_reconnect' && isOnline && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-                  <span>
-                    Google session expired — reconnect in 1 click to resume automatic Drive &amp; Gmail folio sync.
-                  </span>
-                  <button
-                    disabled={isAutoSyncBusy}
-                    onClick={() => void handleQuickSyncClick()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1 font-semibold text-slate-950 hover:bg-amber-400"
-                  >
-                    <Cloud className="h-3.5 w-3.5" />
-                    Reconnect Google
-                  </button>
-                </div>
-              )}
-
-              {demoSiteCount > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-                  <span>
-                    Showing <strong>{demoSiteCount} demo project(s)</strong>. Remove them anytime without affecting your real projects.
-                  </span>
-                  <button
-                    onClick={() => void handleRemoveDemoSites()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1 font-semibold text-slate-950 hover:bg-amber-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Remove Demo Projects
-                  </button>
-                </div>
+                </section>
               )}
 
               {visibleSites.length === 0 ? (
@@ -688,7 +765,7 @@ export const App: React.FC = () => {
                     Welcome to SiteTrac
                   </h2>
                   <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
-                    Create your first project to track costs, PDF folios, manuscripts, notes, and travel itineraries — or load sample projects to explore.
+                    Create your first project, then use Capture to add receipts, mileage, and notes. Or load sample projects to look around.
                   </p>
                   <div className="mt-5 flex flex-wrap justify-center gap-2.5">
                     <button
@@ -710,25 +787,34 @@ export const App: React.FC = () => {
                   {/* ACTIVE & PLANNED PROJECTS */}
                   <section className="space-y-3">
                     <div className="flex items-center justify-between">
-                      <h2 className="text-xs font-semibold uppercase tracking-wider text-sky-400">
-                        Active &amp; Planned Projects ({currentAndUpcoming.length})
+                      <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                        {heroSite ? 'Other projects' : 'Projects'}
+                        {otherUpcoming.length > 0 ? ` (${otherUpcoming.length})` : ''}
                       </h2>
+                      <button
+                        type="button"
+                        onClick={() => setShowNewSite(true)}
+                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-700 px-3 text-xs font-semibold text-slate-200 hover:border-slate-600 hover:text-white"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        New project
+                      </button>
                     </div>
 
-                    {currentAndUpcoming.length === 0 ? (
-                      <div className="rounded-2xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
-                        No active or planned projects yet. Create a new project or sync Gmail to import incoming receipts &amp; travel.
+                    {otherUpcoming.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-slate-800 p-5 text-center text-xs text-slate-400">
+                        No other active or upcoming projects.
                       </div>
                     ) : (
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        {currentAndUpcoming.map((s) => {
+                        {otherUpcoming.map((s) => {
                           const sBookings = allBookings.filter(
                             (b) => b.siteTripId === s.id && b.status !== 'cancelled',
                           );
                           const sDocsCount = allDocuments.filter((d) => d.siteTripId === s.id).length;
                           const sExps = allExpenses.filter((e) => e.siteTripId === s.id);
                           const fin = computeSiteFinancials(sExps);
-                          const isCurrent = isCurrentSiteTrip(s);
+                          const isCurrent = isCurrentSiteTrip(s, today);
                           const isDemo = isDemoSite(s);
                           const budgetPct =
                             s.budget && s.budget > 0
@@ -889,12 +975,40 @@ export const App: React.FC = () => {
                       )}
                     </section>
                   )}
+
+              {demoSiteCount > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-2.5 text-xs text-slate-400">
+                  <span>
+                    Showing <strong>{demoSiteCount} demo project(s)</strong>. Remove them anytime without affecting your real projects.
+                  </span>
+                  <button
+                    onClick={() => void handleRemoveDemoSites()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1 font-semibold text-slate-200 hover:border-slate-600"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Remove demo projects
+                  </button>
+                </div>
+              )}
+
                 </div>
               )}
             </div>
           )}
 
           {/* GMAIL SYNC & IMPORT VIEW */}
+          {nav === 'sync' && (
+            <div className="mx-auto max-w-5xl px-4 pt-4 sm:px-8">
+              <button
+                type="button"
+                onClick={() => setNav('settings')}
+                className="inline-flex min-h-10 items-center gap-1.5 text-sm font-medium text-slate-300 hover:text-white"
+              >
+                <ChevronRight className="h-4 w-4 rotate-180" />
+                Settings
+              </button>
+            </div>
+          )}
           {nav === 'sync' && (
             <EmailImportView
               sites={sites}
@@ -919,38 +1033,75 @@ export const App: React.FC = () => {
           )}
 
           {/* SETTINGS VIEW */}
-          {nav === 'settings' && <SettingsView />}
+          {nav === 'settings' && (
+            <SettingsView
+              topSlot={
+              <button
+                type="button"
+                onClick={() => setNav('sync')}
+                className="st-card flex w-full items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-4 text-left hover:border-slate-700"
+              >
+                <span className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
+                    <Mail className="h-5 w-5" />
+                  </span>
+                  <span>
+                    <span className="block text-sm font-semibold text-white">Email import</span>
+                    <span className="block text-xs text-slate-400">
+                      Sync now, and choose how far back to look for bookings and receipts
+                    </span>
+                  </span>
+                </span>
+                <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+              </button>
+              }
+            />
+          )}
         </div>
 
         {/* ==================== MOBILE BOTTOM NAV (Android) ==================== */}
-        <nav className="no-print grid grid-cols-4 border-t border-slate-800 bg-slate-900/95 pb-safe lg:hidden">
-          {(
-            [
-              ['sites', 'Projects', Briefcase, 0],
-              ['review', 'Receipts', Inbox, pendingReviews.length],
-              ['sync', 'Sync', Mail, 0],
-              ['settings', 'Settings', Settings, 0],
-            ] as const
-          ).map(([id, label, Icon, badge]) => (
+        <nav
+          aria-label="Main"
+          className="no-print grid grid-cols-3 items-center border-t border-slate-800 bg-slate-900/95 pb-safe lg:hidden"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedSiteId(null);
+              setNav('sites');
+            }}
+            className={`flex min-h-14 flex-col items-center justify-center gap-1 text-[11px] font-medium ${
+              nav === 'sites' ? 'text-sky-400' : 'text-slate-400'
+            }`}
+          >
+            <House className="h-5 w-5" />
+            Home
+          </button>
+          <div className="flex justify-center">
             <button
-              key={id}
-              onClick={() => {
-                if (id === 'sites' && nav === 'sites') setSelectedSiteId(null);
-                setNav(id);
-              }}
-              className={`relative flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium ${
-                nav === id ? 'text-sky-400' : 'text-slate-400'
-              }`}
+              type="button"
+              onClick={() => setShowCapture(true)}
+              className="flex h-12 items-center gap-1.5 rounded-2xl bg-sky-600 px-5 text-sm font-bold text-white shadow-lg hover:bg-sky-500"
             >
-              <Icon className="h-5 w-5" />
-              <span>{label}</span>
-              {badge > 0 && (
-                <span className="absolute top-1.5 right-4 rounded-full bg-amber-500 px-1.5 text-[9px] font-bold text-slate-950">
-                  {badge}
-                </span>
-              )}
+              <Plus className="h-5 w-5" />
+              Capture
             </button>
-          ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => setNav('review')}
+            className={`relative flex min-h-14 flex-col items-center justify-center gap-1 text-[11px] font-medium ${
+              nav === 'review' ? 'text-sky-400' : 'text-slate-400'
+            }`}
+          >
+            <Inbox className="h-5 w-5" />
+            Inbox
+            {pendingReviews.length > 0 && (
+              <span className="absolute top-1.5 right-[calc(50%-1.6rem)] rounded-full bg-amber-500 px-1.5 text-[9px] font-bold text-slate-950">
+                {pendingReviews.length}
+              </span>
+            )}
+          </button>
         </nav>
       </main>
 
@@ -972,13 +1123,37 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Global Floating Voice Assistant (Navigation, Search, Quick Actions & Voice Costs) */}
+      {showCapture && (
+        <CaptureSheet
+          sites={visibleSites}
+          defaultSiteId={(nav === 'sites' && selectedSite?.id) || heroSite?.id || null}
+          allSiteNames={allSiteNames}
+          onClose={() => setShowCapture(false)}
+          onVoice={(siteId) => {
+            setShowCapture(false);
+            setVoiceProjectId(siteId);
+            setVoiceSignal((n) => n + 1);
+          }}
+          onOpenNotes={(siteId) => {
+            setShowCapture(false);
+            setSelectedSiteId(siteId);
+            setNav('sites');
+            setRequestedTab((prev) => ({ tab: 'notes', seq: (prev?.seq ?? 0) + 1 }));
+          }}
+        />
+      )}
+
+      {/* Voice assistant (opened from Capture > Voice; no floating button) */}
       <FloatingVoiceButton
+        hideFab
+        openSignal={voiceSignal}
         projects={visibleSites}
         allExpenses={allExpenses}
         allDocuments={allDocuments}
         allBookings={allBookings}
-        activeProjectId={nav === 'sites' ? selectedSiteId : null}
+        activeProjectId={
+          voiceProjectId !== undefined ? voiceProjectId : nav === 'sites' ? selectedSiteId : null
+        }
         onNavigateView={(view) => {
           if (view === 'sites') setSelectedSiteId(null);
           setNav(view);

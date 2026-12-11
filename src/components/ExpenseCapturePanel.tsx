@@ -31,6 +31,10 @@ interface ExpenseCapturePanelProps {
   projectStartDate?: string;
   projectEndDate?: string;
   title?: string;
+  /** Which capture mode to open in (the Capture sheet opens straight into a receipt photo). */
+  initialMode?: 'text' | 'image' | 'mileage' | 'per_diem';
+  /** Inside the Capture sheet: no card chrome, title, or mode tabs (the sheet already chose). */
+  embedded?: boolean;
 }
 
 export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
@@ -39,8 +43,10 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
   projectStartDate,
   projectEndDate,
   title = 'Log Project Cost',
+  initialMode = 'text',
+  embedded = false,
 }) => {
-  const [mode, setMode] = useState<'text' | 'image' | 'mileage' | 'per_diem'>('text');
+  const [mode, setMode] = useState<'text' | 'image' | 'mileage' | 'per_diem'>(initialMode);
   const [quickText, setQuickText] = useState('');
   const [parsing, setParsing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -215,7 +221,7 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
       perDiemRate: perDiemMeta?.rate,
       inputMethod,
       reviewStatus: isUnclassified ? 'needs_review' : 'confirmed',
-      reviewReason: isUnclassified ? 'Unclassified receipt — sort into a Project.' : undefined,
+      reviewReason: isUnclassified ? 'No project yet. Sort it into one from the Inbox.' : undefined,
       receiptDocumentId,
       notes: notes.trim() || undefined,
       createdAt: ts,
@@ -235,7 +241,7 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
     setReceiptDocumentId(undefined);
     setReceiptPreviewName(undefined);
     setStatusMsg(
-      isUnclassified ? 'Saved to Receipts Inbox.' : 'Cost saved to project ledger.',
+      isUnclassified ? 'Saved to the Inbox.' : 'Cost saved to project ledger.',
     );
     setErrorMsg(null);
   };
@@ -286,8 +292,8 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
   };
 
   return (
-    <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <div className={embedded ? '' : 'rounded-2xl border border-slate-800 bg-slate-900/70 p-4'}>
+      <div className={embedded ? 'hidden' : 'mb-3 flex flex-wrap items-center justify-between gap-2'}>
         <h3 className="text-sm font-semibold text-white">{title}</h3>
         <div className="inline-flex flex-wrap rounded-xl border border-slate-800 bg-slate-950 p-1">
           {(
@@ -366,10 +372,10 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
             className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
           >
             {parsing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
-            {parsing ? 'Reading Receipt / PDF…' : 'Upload Receipt Photo or PDF Folio'}
+            {parsing ? 'Reading Receipt / PDF…' : 'Take photo or choose file'}
           </button>
           <p className="mt-2 text-xs text-slate-400">
-            Receipt photo or PDF folio is saved offline to Documents and auto-parsed via Gemini when configured.
+            Saved offline with the project. Vendor, total, and date are read for you when AI reading is set up in Settings.
           </p>
           {receiptPreviewName && (
             <p className="mt-1 text-xs text-emerald-400">Attached: {receiptPreviewName}</p>
