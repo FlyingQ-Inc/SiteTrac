@@ -23,12 +23,13 @@ describe('app versions', () => {
 
   it('selects the Android release in the static manifest on Capacitor', async () => {
     vi.stubGlobal('window', { Capacitor: { isNativePlatform: () => true } });
+    const nextCode = APP_VERSION_CODE + 1;
     const fetchManifest = vi.fn().mockResolvedValue(Response.json({
-      web: release, android: { latestVersion: '1.4.0', latestVersionCode: 7, minRequiredVersionCode: 2 },
+      web: release, android: { latestVersion: '1.4.0', latestVersionCode: nextCode, minRequiredVersionCode: 2 },
     }));
     vi.stubGlobal('fetch', fetchManifest);
     await expect(checkForAppUpdate()).resolves.toMatchObject({
-      platform: 'android', status: 'update_available', latestVersionCode: 7,
+      platform: 'android', status: 'update_available', latestVersionCode: nextCode,
     });
     expect(fetchManifest).toHaveBeenCalledWith(expect.stringMatching(/version\.json$/), expect.objectContaining({
       cache: 'no-store',

@@ -479,22 +479,33 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   };
 
   const handleExportExcel = async () => {
-    const blob = await exportJobExpensesToXlsxBlob({
-      siteTrip,
-      bookings,
-      expenses,
-      documents,
-    });
-    const safeName = siteTrip.siteName.replace(/[^A-Za-z0-9_-]+/g, '_');
-    triggerBlobDownload(blob, `${safeName}_Expenses_${siteTrip.startDate}.xlsx`);
-    notify('Exported formatted job expense Excel (.xlsx).');
+    try {
+      const blob = await exportJobExpensesToXlsxBlob({
+        siteTrip,
+        bookings,
+        expenses,
+        documents,
+      });
+      const safeName = siteTrip.siteName.replace(/[^A-Za-z0-9_-]+/g, '_');
+      await triggerBlobDownload(blob, `${safeName}_Expenses_${siteTrip.startDate}.xlsx`);
+      notify('Exported formatted job expense Excel (.xlsx).');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Excel export failed');
+    }
   };
 
-  const handleExportIcs = () => {
-    const ics = buildSiteTripIcs(siteTrip, bookings);
-    const safeName = siteTrip.siteName.replace(/[^A-Za-z0-9_-]+/g, '_');
-    triggerBlobDownload(new Blob([ics], { type: 'text/calendar;charset=utf-8' }), `${safeName}.ics`);
-    notify('Downloaded .ics calendar file.');
+  const handleExportIcs = async () => {
+    try {
+      const ics = buildSiteTripIcs(siteTrip, bookings);
+      const safeName = siteTrip.siteName.replace(/[^A-Za-z0-9_-]+/g, '_');
+      await triggerBlobDownload(
+        new Blob([ics], { type: 'text/calendar;charset=utf-8' }),
+        `${safeName}.ics`,
+      );
+      notify('Saved .ics calendar file.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Calendar export failed');
+    }
   };
 
   const handleSyncCalendar = async () => {
@@ -629,7 +640,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
         documents,
         blobsBySha,
       });
-      triggerBlobDownload(blob, buildExpensePacketFilename(siteTrip));
+      await triggerBlobDownload(blob, buildExpensePacketFilename(siteTrip));
       notify(
         `Exported Expense Packet PDF (${pageCount} pages, ${attachedCount} attached receipt/folio file(s)).`,
       );

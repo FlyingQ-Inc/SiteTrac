@@ -1,7 +1,7 @@
 import { getSupabaseClient } from '../supabase/supabaseClient';
 
-export const APP_VERSION = '1.3.0';
-export const APP_VERSION_CODE = 6;
+export const APP_VERSION = '1.3.1';
+export const APP_VERSION_CODE = 7;
 
 type Platform = 'web' | 'android';
 

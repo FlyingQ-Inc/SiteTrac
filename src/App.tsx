@@ -21,7 +21,8 @@ import {
   Trash2,
   WifiOff,
 } from 'lucide-react';
-import { createId, db, moveExpensesToSiteDb, nowIso } from './db/database';
+import { createId, db, moveExpensesToSiteDb, nowIso, saveSettings } from './db/database';
+import { isNativeCapacitorApp } from './services/share/nativeFileDownload';
 import { AppSyncSheet } from './components/AppSyncSheet';
 import { CaptureSheet } from './components/CaptureSheet';
 import { EmailImportView } from './components/EmailImportView';
@@ -272,9 +273,11 @@ export const App: React.FC = () => {
   const isAutoSyncBusy = syncState.phase === 'connecting' || syncState.phase === 'syncing';
 
   const handleQuickSyncClick = async () => {
-    if (syncState.cloudEmail || googleConnected) {
+    if (syncState.cloudEmail && !googleConnected) {
+      await runAutomatedSync({ includeGmail: false, forceDrive: false, reason: 'manual_click' });
+    } else if (syncState.cloudEmail || googleConnected) {
       await runAutomatedSync({ includeGmail: true, forceDrive: true, reason: 'manual_click' });
-    } else if (syncState.hasGoogleClientId) {
+    } else if (!isNativeCapacitorApp() && syncState.hasGoogleClientId) {
       await runAutomatedSync({
         interactive: true,
         includeGmail: true,
@@ -723,17 +726,30 @@ export const App: React.FC = () => {
                 Capture
               </button>
 
-              {syncState.phase === 'needs_reconnect' && isOnline && (
+              {syncState.phase === 'needs_reconnect' && isOnline && !isNativeCapacitorApp() && !syncState.cloudEmail && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-                  <span>Google sign-in expired. Reconnect to keep Drive and Gmail syncing.</span>
-                  <button
-                    disabled={isAutoSyncBusy}
-                    onClick={() => void handleQuickSyncClick()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1 font-semibold text-slate-950 hover:bg-amber-400"
-                  >
-                    <Cloud className="h-3.5 w-3.5" />
-                    Reconnect
-                  </button>
+                  <span>Google sign-in expired. Reconnect to keep Drive and Gmail syncing, or turn it off to use SiteTrac Cloud instead.</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await saveSettings({ autoSyncDrive: false, autoSyncGmailOnOpen: false });
+                        await runAutomatedSync({ includeGmail: false, forceDrive: false, reason: 'disable_google' });
+                      }}
+                      className="rounded-lg border border-amber-500/40 px-2.5 py-1 text-xs font-medium text-amber-100 hover:bg-amber-500/20"
+                    >
+                      Turn off Google sync
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isAutoSyncBusy}
+                      onClick={() => void handleQuickSyncClick()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1 font-semibold text-slate-950 hover:bg-amber-400"
+                    >
+                      <Cloud className="h-3.5 w-3.5" />
+                      Reconnect
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1163,7 +1179,7 @@ export const App: React.FC = () => {
         {/* ==================== MOBILE BOTTOM NAV (Android) ==================== */}
         <nav
           aria-label="Main"
-          className="no-print grid grid-cols-3 items-center border-t border-slate-800 bg-slate-900/95 pb-safe lg:hidden"
+          className="no-print grid grid-cols-4 items-center border-t border-slate-800 bg-slate-900/95 pb-safe lg:hidden"
         >
           <button
             type="button"
@@ -1184,9 +1200,9 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowCapture(true)}
-              className="flex h-12 items-center gap-1.5 rounded-2xl bg-sky-600 px-5 text-sm font-bold text-white shadow-lg hover:bg-sky-500"
+              className="flex h-11 items-center gap-1 rounded-2xl bg-sky-600 px-3.5 text-xs font-bold text-white shadow-lg hover:bg-sky-500"
             >
-              <Plus className="h-5 w-5" />
+              <Plus className="h-4 w-4" />
               Capture
             </button>
           </div>
@@ -1200,10 +1216,20 @@ export const App: React.FC = () => {
             <Inbox className="h-5 w-5" />
             Inbox
             {pendingReviews.length > 0 && (
-              <span className="absolute top-1.5 right-[calc(50%-1.6rem)] rounded-full bg-amber-500 px-1.5 text-[9px] font-bold text-slate-950">
+              <span className="absolute top-1.5 right-[calc(50%-1.5rem)] rounded-full bg-amber-500 px-1.5 text-[9px] font-bold text-slate-950">
                 {pendingReviews.length}
               </span>
             )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setNav('settings')}
+            className={`flex min-h-14 flex-col items-center justify-center gap-1 text-[11px] font-medium ${
+              nav === 'settings' || nav === 'sync' ? 'text-sky-400' : 'text-slate-400'
+            }`}
+          >
+            <Settings className="h-5 w-5" />
+            Settings
           </button>
         </nav>
       </main>

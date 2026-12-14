@@ -16,6 +16,7 @@ import {
   onSupabaseAuthChange,
 } from '../supabase/supabaseClient';
 import { runSupabaseCloudSync } from '../supabase/supabaseSync';
+import { isNativeCapacitorApp } from '../share/nativeFileDownload';
 
 export type AutoSyncPhase =
   | 'idle'
@@ -131,7 +132,16 @@ async function ensureConnected(interactive = false): Promise<boolean> {
   });
 
   if (!clientId) {
-    emit({ phase: 'needs_reconnect', detail: 'Configure Google in Settings to sync Gmail or Drive' });
+    if (interactive) {
+      emit({ phase: 'needs_reconnect', detail: 'Configure Google in Settings -> Advanced to sync Gmail or Drive' });
+    }
+    return false;
+  }
+  // Native Android WebView blocks browser GIS OAuth popups; never nag or auto-prompt unless user explicitly taps Connect Google
+  if (isNativeCapacitorApp() && !interactive) {
+    return false;
+  }
+  if (!settings.autoSyncDrive && !settings.autoSyncGmailOnOpen && !interactive) {
     return false;
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -267,12 +277,20 @@ async function executeSync(options: SyncRequest): Promise<void> {
       }
     }
 
-    const connected = await ensureConnected(Boolean(options.interactive));
+    const sessionBeforeConnect = getGoogleSessionInfo();
+    const shouldAttemptGoogle =
+      Boolean(settings.googleClientId.trim()) &&
+      (Boolean(options.interactive) ||
+        sessionBeforeConnect.connected ||
+        (!isNativeCapacitorApp() &&
+          !shouldSupabase &&
+          (settings.autoSyncDrive || settings.autoSyncGmailOnOpen)));
+
+    const connected = shouldAttemptGoogle
+      ? await ensureConnected(Boolean(options.interactive))
+      : false;
     if (!connected) {
-      if (options.bypassGmailPreference) {
-        const gmailError = currentState.detail;
-        emit({ gmailError, detail: [gmailError, ...errors].filter(Boolean).join(' • ') });
-      } else if (errors.length) {
+      if (errors.length) {
         emit({ phase: 'error', detail: errors.join(' • ') });
       } else if (shouldSupabase) {
         const fresh = await getSettings();
@@ -281,6 +299,16 @@ async function executeSync(options: SyncRequest): Promise<void> {
           phase: 'synced',
           detail: cloudSummaryText || 'Cloud up to date',
           lastSupabaseSyncAt: fresh.lastSupabaseSyncAt,
+          cloudEmail: cloudSession?.user?.email ?? undefined,
+          gmailError: undefined,
+        });
+      } else if (options.bypassGmailPreference && shouldAttemptGoogle) {
+        const gmailError = currentState.detail;
+        emit({ gmailError, detail: [gmailError, ...errors].filter(Boolean).join(' • ') });
+      } else {
+        emit({
+          phase: 'idle',
+          detail: '',
           cloudEmail: cloudSession?.user?.email ?? undefined,
         });
       }

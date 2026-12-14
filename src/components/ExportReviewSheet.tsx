@@ -317,7 +317,7 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
           includeCancelledBookings: incCancelled,
         };
         const blob = await exportJobExpensesToXlsxBlob(xlsxInput);
-        triggerBlobDownload(blob, `${safeName}_Expenses_${rangeStart ?? siteTrip.startDate}_to_${rangeEnd ?? siteTrip.endDate}.xlsx`);
+        await triggerBlobDownload(blob, `${safeName}_Expenses_${rangeStart ?? siteTrip.startDate}_to_${rangeEnd ?? siteTrip.endDate}.xlsx`);
         summary.push(`Excel report with ${selected.length} cost${selected.length === 1 ? '' : 's'}.`);
       }
 
@@ -346,7 +346,7 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
           includeProjectNotes: incNotes,
         };
         const res = await exportExpensePacketPdfBlob(pdfInput);
-        triggerBlobDownload(res.blob, buildExpensePacketFilename(siteTrip));
+        await triggerBlobDownload(res.blob, buildExpensePacketFilename(siteTrip));
         summary.push(`PDF packet, ${res.pageCount} pages with ${res.attachedCount} attached file(s).`);
         const diag = (res as { diagnostics?: PdfDiagnostics }).diagnostics;
         if (

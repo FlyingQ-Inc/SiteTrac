@@ -1,3 +1,5 @@
+import { saveOrShareFileBlob } from '../share/nativeFileDownload';
+
 export const DEFAULT_RECEIPT_SENDERS: string[] = [
   '@southwest.com', '@delta.com', '@united.com', '@aa.com', '@alaskaair.com',
   '@hilton.com', '@marriott.com', '@ihg.com', '@hyatt.com', '@wyndhamhotels.com', '@choicehotels.com',
@@ -44,14 +46,10 @@ export function buildGmailFilterXml(forwardingAddress: string): string {
 }
 
 export function downloadGmailFilterXml(forwardingAddress: string): void {
-  const url = URL.createObjectURL(new Blob([buildGmailFilterXml(forwardingAddress)], { type: 'application/xml' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'mailFilters.xml';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const blob = new Blob([buildGmailFilterXml(forwardingAddress)], {
+    type: 'application/xml;charset=utf-8',
+  });
+  void saveOrShareFileBlob(blob, 'mailFilters.xml');
 }
 
 export const GMAIL_SETUP_STEPS: string[] = [

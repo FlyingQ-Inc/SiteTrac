@@ -1,16 +1,7 @@
 {
-  "web": {
-    "latestVersion": "1.3.0",
-    "latestVersionCode": 6,
-    "minRequiredVersionCode": 1,
-    "releaseNotes": "Zero-OAuth receipt forwarding, onboarding tour, show password, and update notifications",
-    "downloadUrl": "https://flyingq-inc.github.io/SiteTrac/"
-  },
-  "android": {
-    "latestVersion": "1.3.0",
-    "latestVersionCode": 6,
-    "minRequiredVersionCode": 1,
-    "releaseNotes": "Zero-OAuth receipt forwarding, onboarding tour, show password, and update notifications",
-    "downloadUrl": "https://play.google.com/store/apps/details?id=com.flyingq.sitetrac.app"
-  }
+  "version": "1.3.1",
+  "versionCode": 7,
+  "minRequiredVersionCode": 1,
+  "releaseNotes": "Native Android export saving & share sheet for Excel/PDF/backups, labeled Settings tab in phone bottom nav, and no more Google reconnect nags on Android.",
+  "downloadUrl": "https://play.google.com/store/apps/details?id=com.flyingq.sitetrac.app"
 }
