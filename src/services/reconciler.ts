@@ -17,9 +17,11 @@ import {
   type DocumentKind,
   type Expense,
   type ExpenseCategory,
+  type MatchFeedback,
   type ParsedBookingEvent,
   type SiteTrip,
 } from '../types/models';
+import { scoreProjectMatch } from './match/projectMatcher';
 import type { RawEmailAttachment } from './parsers/deterministicParser';
 
 export interface ReconcileSourceMeta {
@@ -223,10 +225,17 @@ async function resolveOrCreateSiteTrip(
     return eStart >= tStart - pad && eStart <= tEnd + pad;
   });
   if (byDates) {
-    // Expand trip date range if the new booking extends it
+    // Only expand trip date range if the trip name/location/jobCode also corroborates the booking
+    const hintText = [event.siteHint, event.vendorCity, event.flight?.destination, event.hotel?.address]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    const corroborated =
+      Boolean(byDates.location && hintText.includes(byDates.location.split(',')[0].trim().toLowerCase())) ||
+      Boolean(byDates.jobCode && hintText.includes(byDates.jobCode.toLowerCase()));
     const updatedStart = startDay < byDates.startDate ? startDay : byDates.startDate;
     const updatedEnd = endDay > byDates.endDate ? endDay : byDates.endDate;
-    if (updatedStart !== byDates.startDate || updatedEnd !== byDates.endDate) {
+    if (corroborated && (updatedStart !== byDates.startDate || updatedEnd !== byDates.endDate)) {
       const updated = {
         ...byDates,
         startDate: updatedStart,
@@ -419,34 +428,48 @@ export async function reconcileParsedBookingEvent(
     const trips = (await database.siteTrips.toArray()).filter(
       (t) => !t.deletedAt && t.status !== 'archived',
     );
+    const feedback: MatchFeedback[] = database.matchFeedback
+      ? await database.matchFeedback.toArray()
+      : [];
 
-    let matchedTrip: SiteTrip | undefined;
-    let matchedByDate = false;
+    const match = scoreProjectMatch(
+      {
+        date: receiptDate,
+        vendor,
+        vendorCity: event.vendorCity,
+        vendorState: event.vendorState,
+        text: [meta.subject, event.summary, expPayload?.notes, event.confirmationCode]
+          .filter(Boolean)
+          .join(' '),
+        siteHint: event.siteHint,
+        jobCodeCandidates: event.jobCodeCandidates,
+        source: meta.source === 'manual' ? 'text' : 'email',
+        explicitProjectId: meta.targetSiteTripId,
+      },
+      trips,
+      feedback,
+    );
 
-    if (meta.targetSiteTripId) {
-      matchedTrip = trips.find((t) => t.id === meta.targetSiteTripId);
-      matchedByDate = Boolean(matchedTrip);
-    }
+    const explicitTrip = meta.targetSiteTripId
+      ? trips.find((t) => t.id === meta.targetSiteTripId)
+      : undefined;
 
-    if (!matchedTrip && event.siteHint) {
-      const hint = event.siteHint.toLowerCase();
-      matchedTrip = trips.find(
-        (t) =>
-          t.siteName.toLowerCase().includes(hint) ||
-          (t.location && t.location.toLowerCase().includes(hint)),
-      );
-      matchedByDate = Boolean(matchedTrip);
-    }
+    let matchedTrip: SiteTrip | undefined = explicitTrip;
+    let shouldConfirmProject = Boolean(explicitTrip);
+    let assignedBy: Expense['assignedBy'] = explicitTrip ? 'user' : undefined;
 
-    if (!matchedTrip) {
-      const rTime = new Date(receiptDate).getTime();
-      const pad = 24 * 60 * 60 * 1000; // +/- 1 day buffer for travel days
-      matchedTrip = trips.find((t) => {
-        const s = new Date(t.startDate).getTime();
-        const e = new Date(t.endDate).getTime();
-        return rTime >= s - pad && rTime <= e + pad;
-      });
-      matchedByDate = Boolean(matchedTrip);
+    if (!matchedTrip && match.best) {
+      if (match.decision === 'auto') {
+        matchedTrip = trips.find((t) => t.id === match.best!.siteTripId);
+        shouldConfirmProject = Boolean(matchedTrip);
+        assignedBy = 'auto';
+      } else if (match.decision === 'confirm') {
+        matchedTrip = trips.find((t) => t.id === match.best!.siteTripId);
+        shouldConfirmProject = false;
+        assignedBy = 'email_rule';
+      }
+      // For 'ask' (competing overlapping projects) or 'unsorted', route to UNCLASSIFIED_SITE_ID
+      // with matchCandidates attached so the user can pick in one tap.
     }
 
     const targetSiteId = matchedTrip ? matchedTrip.id : UNCLASSIFIED_SITE_ID;
@@ -464,6 +487,22 @@ export async function reconcileParsedBookingEvent(
     ].filter(Boolean);
 
     const needsAmountEntry = amount <= 0;
+    const reviewStatus = shouldConfirmProject && !needsAmountEntry ? 'confirmed' : 'needs_review';
+    const reviewKind = needsAmountEntry
+      ? 'amount'
+      : reviewStatus === 'needs_review'
+        ? 'project'
+        : undefined;
+    const reviewReason = needsAmountEntry
+      ? `PDF folio/receipt attached (${vendor}): enter or verify total amount.`
+      : shouldConfirmProject
+        ? undefined
+        : matchedTrip && match.best
+          ? `Check project match (${match.best.reasons.join(', ')}). Confirm or switch project.`
+          : match.decision === 'ask'
+            ? `Multiple projects match ${vendor} ($${amount.toFixed(2)}): pick the right project.`
+            : `Unclassified receipt (${vendor}, $${amount.toFixed(2)}): assign to a Project.`;
+
     const logged = await createFlaggedExpense(
       database,
       {
@@ -476,12 +515,13 @@ export async function reconcileParsedBookingEvent(
         tax: expPayload?.tax !== undefined ? roundMoney(expPayload.tax) : undefined,
         currency: expPayload?.currency || event.currency || 'USD',
         inputMethod: meta.source === 'manual' ? 'text' : 'email_sync',
-        reviewStatus: matchedByDate && !needsAmountEntry ? 'confirmed' : 'needs_review',
-        reviewReason: needsAmountEntry
-          ? `PDF folio/receipt attached (${vendor}) — enter or verify total amount.`
-          : matchedByDate
-            ? undefined
-            : `Unclassified receipt (${vendor}, $${amount.toFixed(2)}) — assign to a Project.`,
+        reviewStatus,
+        reviewKind,
+        reviewReason,
+        matchConfidence: match.best?.score,
+        matchReasons: match.best?.reasons,
+        matchCandidates: match.candidates.length > 0 ? match.candidates : undefined,
+        assignedBy,
         receiptDocumentId: attachedDocId,
         sourceEmailId: meta.emailId,
         notes: noteParts.join(' • ') || undefined,
@@ -495,8 +535,10 @@ export async function reconcileParsedBookingEvent(
       flaggedExpenses: [logged],
       attachedDocumentId: attachedDocId,
       summary: matchedTrip
-        ? `Logged ${vendor} receipt${amount > 0 ? ` ($${amount.toFixed(2)})` : ' (PDF attached)'} to ${matchedTrip.siteName}`
-        : `Sent ${vendor} receipt${amount > 0 ? ` ($${amount.toFixed(2)})` : ' (PDF attached)'} to Receipts Inbox`,
+        ? shouldConfirmProject
+          ? `Logged ${vendor} receipt${amount > 0 ? ` ($${amount.toFixed(2)})` : ' (PDF attached)'} to ${matchedTrip.siteName}`
+          : `Tentatively filed ${vendor} receipt${amount > 0 ? ` ($${amount.toFixed(2)})` : ''} to ${matchedTrip.siteName} (verify project)`
+        : `Sent ${vendor} receipt${amount > 0 ? ` ($${amount.toFixed(2)})` : ' (PDF attached)'} to Verification Queue`,
     };
   }
 

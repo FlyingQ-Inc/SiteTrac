@@ -17,6 +17,18 @@ export interface ExpensePacketInput {
   expenses: Expense[];
   documents: DocumentRecord[];
   blobsBySha: Map<string, DocumentBlob>;
+  includeExpenseIds?: Set<string> | string[];
+  dateRange?: { start?: string; end?: string };
+  includeStandaloneDocIds?: Set<string> | string[];
+  includeProjectNotes?: boolean;
+}
+
+export interface ExpensePacketDiagnostics {
+  missingBlobs: string[];
+  encryptedPdfs: string[];
+  unsupportedImages: string[];
+  attachedCount: number;
+  unreadablePdfs?: string[];
 }
 
 const PAGE_W = 612; // US Letter width (pt)
@@ -54,9 +66,10 @@ function safePdfText(input: string, maxLen = 120): string {
   return `${normalized.slice(0, Math.max(0, maxLen - 3))}...`;
 }
 
-function fmtMoney(n: number): string {
+function fmtMoney(n: number, currency = 'USD'): string {
   const neg = n < 0;
-  return `${neg ? '-' : ''}$${Math.abs(n).toLocaleString('en-US', {
+  const unit = currency === 'USD' ? '$' : `${safePdfText(currency, 6)} `;
+  return `${neg ? '-' : ''}${unit}${Math.abs(n).toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
@@ -120,14 +133,27 @@ export function buildExpensePacketFilename(siteTrip: SiteTrip): string {
  */
 export async function buildCombinedExpensePacketPdf(
   input: ExpensePacketInput,
-): Promise<{ bytes: Uint8Array; attachedCount: number; pageCount: number }> {
+): Promise<{ bytes: Uint8Array; attachedCount: number; pageCount: number; diagnostics: ExpensePacketDiagnostics }> {
   const { siteTrip, documents, blobsBySha } = input;
+  const expenseIds = input.includeExpenseIds ? new Set(input.includeExpenseIds) : undefined;
+  const { start, end } = input.dateRange ?? {};
   const activeExpenses = input.expenses
-    .filter((e) => !e.deletedAt)
+    .filter((expense) => {
+      const date = expense.date.slice(0, 10);
+      return !expense.deletedAt && (!expenseIds || expenseIds.has(expense.id)) &&
+        (!start || date >= start.slice(0, 10)) && (!end || date <= end.slice(0, 10));
+    })
     .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
 
   const docMap = new Map(documents.filter((d) => !d.deletedAt).map((d) => [d.id, d]));
   const financials = computeSiteFinancials(activeExpenses);
+  const currencyOf = (expense: Expense) => expense.currency?.trim().toUpperCase() || 'USD';
+  const currencies = [...new Set(activeExpenses.map(currencyOf))].sort();
+  const mixedCurrencies = currencies.length > 1;
+  const currency = currencies[0] ?? 'USD';
+  const diagnostics: ExpensePacketDiagnostics = {
+    missingBlobs: [], encryptedPdfs: [], unsupportedImages: [], attachedCount: 0,
+  };
 
   // Build ordered list of attachments referenced by expenses (deduplicated by docId)
   const attachmentRefs: Array<{
@@ -141,7 +167,10 @@ export async function buildCombinedExpensePacketPdf(
   for (const exp of activeExpenses) {
     if (!exp.receiptDocumentId) continue;
     const doc = docMap.get(exp.receiptDocumentId);
-    if (!doc) continue;
+    if (!doc) {
+      if (!diagnostics.missingBlobs.includes(exp.receiptDocumentId)) diagnostics.missingBlobs.push(exp.receiptDocumentId);
+      continue;
+    }
     if (seenDocIds.has(doc.id)) {
       const existing = attachmentRefs.find((r) => r.doc.id === doc.id);
       if (existing) expenseToRef.set(exp.id, existing.refNumber);
@@ -151,6 +180,13 @@ export async function buildCombinedExpensePacketPdf(
     const refNumber = attachmentRefs.length + 1;
     attachmentRefs.push({ refNumber, doc, expense: exp });
     expenseToRef.set(exp.id, refNumber);
+  }
+
+  for (const docId of new Set(input.includeStandaloneDocIds ?? [])) {
+    if (seenDocIds.has(docId)) continue;
+    const doc = docMap.get(docId);
+    if (doc) attachmentRefs.push({ refNumber: attachmentRefs.length + 1, doc });
+    else if (!diagnostics.missingBlobs.includes(docId)) diagnostics.missingBlobs.push(docId);
   }
 
   const pdf = await PDFDocument.create();
@@ -227,55 +263,73 @@ export async function buildCombinedExpensePacketPdf(
   const kpiW = (PAGE_W - MARGIN * 2 - 24) / 4;
   const kpiH = 50;
   const kpis = [
-    { label: 'NET PROJECT COST', value: fmtMoney(financials.netJobTotal), accent: COLORS.emerald },
+    { label: 'NET PROJECT COST', value: fmtMoney(financials.netJobTotal, currency), accent: COLORS.emerald },
     {
       label: 'REIMBURSABLE (PERSONAL)',
-      value: fmtMoney(financials.reimbursableTotal),
+      value: fmtMoney(financials.reimbursableTotal, currency),
       accent: COLORS.amber,
     },
-    { label: 'COMPANY CARD', value: fmtMoney(financials.companyCardTotal), accent: COLORS.ink },
+    { label: 'COMPANY CARD', value: fmtMoney(financials.companyCardTotal, currency), accent: COLORS.ink },
     {
       label: 'CLIENT BILLABLE',
-      value: fmtMoney(financials.clientBillableTotal),
+      value: fmtMoney(financials.clientBillableTotal, currency),
       accent: COLORS.teal,
     },
   ];
 
-  kpis.forEach((k, idx) => {
-    const x = MARGIN + idx * (kpiW + 8);
-    page.drawRectangle({
-      x,
-      y: y - kpiH,
-      width: kpiW,
-      height: kpiH,
-      color: COLORS.slateBg,
-      borderColor: COLORS.border,
-      borderWidth: 0.75,
+  if (mixedCurrencies) {
+    page.drawText('CURRENCY TOTALS (NO EXCHANGE RATES APPLIED)', {
+      x: MARGIN, y, size: 9, font: fontBold, color: COLORS.teal,
     });
-    page.drawText(k.label, {
-      x: x + 8,
-      y: y - 16,
-      size: 6.8,
-      font: fontBold,
-      color: COLORS.muted,
+    y -= 18;
+    for (const code of currencies) {
+      if (y < MARGIN + 80) {
+        page = pdf.addPage([PAGE_W, PAGE_H]);
+        y = PAGE_H - MARGIN;
+      }
+      const totals = computeSiteFinancials(activeExpenses.filter((expense) => currencyOf(expense) === code));
+      const line = `${fmtMoney(totals.netJobTotal, code)} net | ${fmtMoney(totals.reimbursableTotal, code)} reimbursable | ${fmtMoney(totals.clientBillableTotal, code)} billable`;
+      page.drawText(safePdfText(line), { x: MARGIN, y, size: 8.5, font: fontRegular, color: COLORS.ink });
+      y -= 15;
+    }
+    y -= 12;
+  } else {
+    kpis.forEach((k, idx) => {
+      const x = MARGIN + idx * (kpiW + 8);
+      page.drawRectangle({
+        x,
+        y: y - kpiH,
+        width: kpiW,
+        height: kpiH,
+        color: COLORS.slateBg,
+        borderColor: COLORS.border,
+        borderWidth: 0.75,
+      });
+      page.drawText(k.label, {
+        x: x + 8,
+        y: y - 16,
+        size: 6.8,
+        font: fontBold,
+        color: COLORS.muted,
+      });
+      page.drawText(k.value, {
+        x: x + 8,
+        y: y - 37,
+        size: 13,
+        font: fontBold,
+        color: k.accent,
+      });
     });
-    page.drawText(k.value, {
-      x: x + 8,
-      y: y - 37,
-      size: 13,
-      font: fontBold,
-      color: k.accent,
-    });
-  });
 
-  y -= kpiH + 20;
+    y -= kpiH + 20;
+  }
 
   // Category Breakdown (non-zero categories)
   const nonZeroCategories = (Object.keys(EXPENSE_CATEGORY_LABELS) as ExpenseCategory[]).filter(
     (c) => Math.abs(financials.byCategory[c] ?? 0) > 0.001,
   );
 
-  if (nonZeroCategories.length > 0) {
+  if (!mixedCurrencies && nonZeroCategories.length > 0) {
     page.drawText('CATEGORY SUMMARY', {
       x: MARGIN,
       y,
@@ -303,7 +357,7 @@ export async function buildCombinedExpensePacketPdf(
       });
       drawRightText(
         page,
-        fmtMoney(financials.byCategory[cat] ?? 0),
+        fmtMoney(financials.byCategory[cat] ?? 0, currency),
         rx + colW,
         ry,
         fontBold,
@@ -363,7 +417,7 @@ export async function buildCombinedExpensePacketPdf(
   y = drawTableHeader(page, y);
 
   if (activeExpenses.length === 0) {
-    page.drawText('No expenses recorded for this project yet.', {
+    page.drawText('No expenses in this selection.', {
       x: MARGIN + 6,
       y: y - 14,
       size: 9,
@@ -458,7 +512,7 @@ export async function buildCombinedExpensePacketPdf(
       });
       drawRightText(
         page,
-        fmtMoney(signed),
+        fmtMoney(signed, currencyOf(exp)),
         PAGE_W - MARGIN - 6,
         textY,
         fontBold,
@@ -485,7 +539,7 @@ export async function buildCombinedExpensePacketPdf(
     });
     page.drawText(
       safePdfText(
-        `TOTAL NET COST (${activeExpenses.length} items, ${attachmentRefs.length} attached receipts/folios)`,
+        `TOTAL NET COST (${activeExpenses.length} items, ${attachmentRefs.length} file references)`,
         70,
       ),
       {
@@ -498,7 +552,7 @@ export async function buildCombinedExpensePacketPdf(
     );
     drawRightText(
       page,
-      fmtMoney(financials.netJobTotal),
+      mixedCurrencies ? 'By currency' : fmtMoney(financials.netJobTotal, currency),
       PAGE_W - MARGIN - 8,
       y - 13,
       fontBold,
@@ -507,14 +561,40 @@ export async function buildCombinedExpensePacketPdf(
     );
   }
 
-  // ==================== APPEND ATTACHED RECEIPTS & PDF FOLIOS ====================
-  let attachedCount = 0;
+  if (input.includeProjectNotes && siteTrip.notes.trim()) {
+    const notes = safePdfText(siteTrip.notes, Number.MAX_SAFE_INTEGER);
+    const words = notes.match(/\S{1,70}/g) ?? [];
+    let line = '';
+    const drawLine = () => {
+      if (y < MARGIN || y === PAGE_H) {
+        page = pdf.addPage([PAGE_W, PAGE_H]);
+        y = PAGE_H - MARGIN;
+        page.drawText('PROJECT NOTES', { x: MARGIN, y, size: 12, font: fontBold, color: COLORS.teal });
+        y -= 24;
+      }
+      page.drawText(line, { x: MARGIN, y, size: 10, font: fontRegular, color: COLORS.ink });
+      y -= 15;
+    };
+    y = PAGE_H;
+    for (const word of words) {
+      const next = line ? `${line} ${word}` : word;
+      if (line && fontRegular.widthOfTextAtSize(next, 10) > PAGE_W - 2 * MARGIN) {
+        drawLine();
+        line = word;
+      } else {
+        line = next;
+      }
+    }
+    if (line) drawLine();
+  }
+
+  // Append selected receipts and PDF folios after the ledger.
 
   for (const item of attachmentRefs) {
     const blobRec = blobsBySha.get(item.doc.sha256);
     const caption = `Attachment #${item.refNumber}  |  ${
       item.expense
-        ? `${item.expense.date}  |  ${item.expense.vendor}  |  ${fmtMoney(signedExpenseAmount(item.expense))}${
+        ? `${item.expense.date}  |  ${item.expense.vendor}  |  ${fmtMoney(signedExpenseAmount(item.expense), currencyOf(item.expense))}${
             item.expense.paymentSource
               ? ` (${PAYMENT_SOURCE_LABELS[item.expense.paymentSource]})`
               : ''
@@ -523,6 +603,7 @@ export async function buildCombinedExpensePacketPdf(
     }`;
 
     if (!blobRec?.blob) {
+      diagnostics.missingBlobs.push(item.doc.filename);
       const missPage = pdf.addPage([PAGE_W, PAGE_H]);
       missPage.drawText(safePdfText(caption, 95), {
         x: MARGIN,
@@ -532,7 +613,7 @@ export async function buildCombinedExpensePacketPdf(
         color: COLORS.teal,
       });
       missPage.drawText(
-        safePdfText(`File "${item.doc.filename}" is not synced locally yet. Run Google Drive sync and re-export.`),
+        safePdfText(`File "${item.doc.filename}" is not synced locally yet. Restore or sync the file and re-export.`),
         {
           x: MARGIN,
           y: PAGE_H - MARGIN - 28,
@@ -548,9 +629,16 @@ export async function buildCombinedExpensePacketPdf(
       item.doc.mimeType === 'application/pdf' || item.doc.filename.toLowerCase().endsWith('.pdf');
 
     if (isPdf) {
+      let encrypted = false;
       try {
         const srcBytes = await blobToUint8Array(blobRec.blob);
         const srcPdf = await PDFDocument.load(srcBytes, { ignoreEncryption: true });
+        if (srcPdf.isEncrypted) {
+          encrypted = true;
+          diagnostics.encryptedPdfs.push(item.doc.filename);
+          throw new Error('Encrypted PDF');
+        }
+        if (!srcPdf.getPageCount()) throw new Error('PDF has no pages');
         const copiedPages = await pdf.copyPages(srcPdf, srcPdf.getPageIndices());
         copiedPages.forEach((copied, pageIdx) => {
           pdf.addPage(copied);
@@ -578,10 +666,12 @@ export async function buildCombinedExpensePacketPdf(
             },
           );
         });
-        attachedCount++;
+        diagnostics.attachedCount++;
         continue;
       } catch {
-        // Fall through to clean notice page if a PDF is unreadable
+        if (!encrypted) {
+          (diagnostics.unreadablePdfs ??= []).push(item.doc.id);
+        }
         const errPage = pdf.addPage([PAGE_W, PAGE_H]);
         errPage.drawText(safePdfText(caption, 95), {
           x: MARGIN,
@@ -659,8 +749,9 @@ export async function buildCombinedExpensePacketPdf(
           width: drawW,
           height: drawH,
         });
-        attachedCount++;
+        diagnostics.attachedCount++;
       } else {
+        diagnostics.unsupportedImages.push(item.doc.filename);
         imgPage.drawText(
           safePdfText(`Unsupported image format (${item.doc.mimeType || item.doc.filename}).`),
           {
@@ -673,6 +764,7 @@ export async function buildCombinedExpensePacketPdf(
         );
       }
     } catch {
+      diagnostics.unsupportedImages.push(item.doc.filename);
       const errPage = pdf.addPage([PAGE_W, PAGE_H]);
       errPage.drawText(safePdfText(caption, 95), {
         x: MARGIN,
@@ -709,8 +801,9 @@ export async function buildCombinedExpensePacketPdf(
   const bytes = await pdf.save();
   return {
     bytes,
-    attachedCount,
+    attachedCount: diagnostics.attachedCount,
     pageCount: allPages.length,
+    diagnostics,
   };
 }
 
@@ -718,14 +811,16 @@ export async function exportExpensePacketPdfBlob(input: ExpensePacketInput): Pro
   blob: Blob;
   attachedCount: number;
   pageCount: number;
+  diagnostics: ExpensePacketDiagnostics;
 }> {
-  const { bytes, attachedCount, pageCount } = await buildCombinedExpensePacketPdf(input);
+  const { bytes, attachedCount, pageCount, diagnostics } = await buildCombinedExpensePacketPdf(input);
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return {
     blob: new Blob([copy.buffer], { type: 'application/pdf' }),
     attachedCount,
     pageCount,
+    diagnostics,
   };
 }
 

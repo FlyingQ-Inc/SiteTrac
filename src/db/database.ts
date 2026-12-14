@@ -6,6 +6,7 @@ import type {
   DocumentKind,
   DocumentRecord,
   Expense,
+  MatchFeedback,
   ProcessedEmail,
   SiteTrip,
 } from '../types/models';
@@ -35,6 +36,7 @@ export class SiteTracDB extends Dexie {
   documentBlobs!: Table<DocumentBlob, string>;
   processedEmails!: Table<ProcessedEmail, string>;
   settings!: Table<AppSettings, string>;
+  matchFeedback!: Table<MatchFeedback, string>;
 
   constructor(name = 'SiteTracDB') {
     super(name);
@@ -60,6 +62,19 @@ export class SiteTracDB extends Dexie {
       testCustomers: 'id, name, updatedAt, deletedAt',
       testSites: 'id, customerId, name, updatedAt, deletedAt',
       fiberTestEntries: 'id, customerId, testSiteId, fiberNumber, testedAt, updatedAt, deletedAt',
+    });
+    this.version(3).stores({
+      siteTrips: 'id, siteName, status, startDate, updatedAt, deletedAt',
+      bookings: 'id, siteTripId, type, status, confirmationCode, startAt, updatedAt, deletedAt',
+      expenses: 'id, siteTripId, bookingId, date, category, reviewStatus, updatedAt, deletedAt',
+      documents: 'id, siteTripId, kind, sha256, updatedAt, deletedAt',
+      documentBlobs: 'sha256',
+      processedEmails: 'emailId, provider, processedAt',
+      settings: 'id',
+      testCustomers: 'id, name, updatedAt, deletedAt',
+      testSites: 'id, customerId, name, updatedAt, deletedAt',
+      fiberTestEntries: 'id, customerId, testSiteId, fiberNumber, testedAt, updatedAt, deletedAt',
+      matchFeedback: 'id, vendorKey, siteTripId, lastAt',
     });
   }
 }
@@ -142,6 +157,7 @@ export async function saveDocumentWithBlob(
     if (existing) {
       const updated: DocumentRecord = {
         ...existing,
+        kind: params.kind,
         filename: params.filename,
         mimeType,
         sha256,
@@ -216,20 +232,40 @@ export async function moveExpensesToSiteDb(
       const next: Expense = {
         ...exp,
         siteTripId: targetSiteId,
-        reviewStatus: 'confirmed',
+        assignedBy: 'user',
         updatedAt: ts,
       };
-      delete next.reviewReason;
+      if (exp.siteTripId !== targetSiteId) {
+        delete next.bookingId;
+      }
+      // Clear project-assignment review flags, but preserve explicit financial/amount/duplicate reviews
+      if (
+        !exp.reviewKind ||
+        exp.reviewKind === 'project' ||
+        exp.siteTripId === '__unclassified__'
+      ) {
+        next.reviewStatus = 'confirmed';
+        delete next.reviewReason;
+        delete next.reviewKind;
+      }
       updatedExpenses.push(next);
 
       if (exp.receiptDocumentId) {
         const doc = await database.documents.get(exp.receiptDocumentId);
-        if (doc && !doc.deletedAt) {
-          updatedDocs.push({
-            ...doc,
-            siteTripId: targetSiteId,
-            updatedAt: ts,
-          });
+        if (doc && !doc.deletedAt && doc.siteTripId !== targetSiteId) {
+          const allRefs = await database.expenses
+            .filter((e) => !e.deletedAt && e.receiptDocumentId === exp.receiptDocumentId)
+            .toArray();
+          const hasUnmovedSibling = allRefs.some(
+            (e) => e.id !== exp.id && !expenseIds.includes(e.id) && e.siteTripId === doc.siteTripId,
+          );
+          if (!hasUnmovedSibling) {
+            updatedDocs.push({
+              ...doc,
+              siteTripId: targetSiteId,
+              updatedAt: ts,
+            });
+          }
         }
       }
     }
@@ -244,6 +280,136 @@ export async function moveExpensesToSiteDb(
   });
 
   return moved;
+}
+
+export async function updateExpenseDb(
+  expenseId: string,
+  patch: Partial<
+    Omit<Expense, 'id' | 'createdAt' | 'updatedAt'>
+  >,
+  database: SiteTracDB = db,
+): Promise<Expense | null> {
+  const ts = nowIso();
+  let saved: Expense | null = null;
+
+  await database.transaction('rw', [database.expenses, database.documents], async () => {
+    const existing = await database.expenses.get(expenseId);
+    if (!existing) return;
+
+    const targetSiteId = patch.siteTripId ?? existing.siteTripId;
+    const siteChanged = targetSiteId !== existing.siteTripId;
+
+    const next: Expense = {
+      ...existing,
+      ...patch,
+      id: existing.id,
+      createdAt: existing.createdAt,
+      updatedAt: ts,
+    };
+
+    if (siteChanged && patch.bookingId === undefined) {
+      delete next.bookingId;
+    }
+
+    // Strip keys explicitly set to undefined so Dexie doesn't persist stale optional values
+    for (const key of Object.keys(patch) as (keyof typeof patch)[]) {
+      if (patch[key] === undefined) {
+        delete (next as unknown as Record<string, unknown>)[key];
+      }
+    }
+
+    await database.expenses.put(next);
+    saved = next;
+
+    if (siteChanged && next.receiptDocumentId) {
+      const doc = await database.documents.get(next.receiptDocumentId);
+      if (doc && !doc.deletedAt && doc.siteTripId !== targetSiteId) {
+        const siblings = await database.expenses
+          .filter((e) => !e.deletedAt && e.id !== expenseId && e.receiptDocumentId === doc.id)
+          .toArray();
+        if (siblings.length === 0) {
+          await database.documents.put({
+            ...doc,
+            siteTripId: targetSiteId,
+            updatedAt: ts,
+          });
+        }
+      }
+    }
+  });
+
+  return saved;
+}
+
+export async function restoreExpenseDb(
+  expenseId: string,
+  database: SiteTracDB = db,
+): Promise<boolean> {
+  const existing = await database.expenses.get(expenseId);
+  if (!existing || !existing.deletedAt) return false;
+  const restored: Expense = { ...existing, updatedAt: nowIso() };
+  delete restored.deletedAt;
+  await database.expenses.put(restored);
+  return true;
+}
+
+export async function updateDocumentMetadataDb(
+  docId: string,
+  patch: Partial<Pick<DocumentRecord, 'filename' | 'kind' | 'notes' | 'siteTripId'>>,
+  database: SiteTracDB = db,
+): Promise<DocumentRecord | null> {
+  const existing = await database.documents.get(docId);
+  if (!existing || existing.deletedAt) return null;
+  const updated: DocumentRecord = {
+    ...existing,
+    ...patch,
+    updatedAt: nowIso(),
+  };
+  await database.documents.put(updated);
+  return updated;
+}
+
+export function normalizeVendorKey(vendor: string): string {
+  return vendor
+    .toLowerCase()
+    .replace(/#\d+/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .slice(0, 60);
+}
+
+export async function recordMatchFeedbackDb(
+  vendor: string,
+  chosenSiteId: string,
+  rejectedSiteId?: string,
+  database: SiteTracDB = db,
+): Promise<void> {
+  const vendorKey = normalizeVendorKey(vendor);
+  if (!vendorKey || !chosenSiteId || chosenSiteId === '__unclassified__') return;
+  const ts = nowIso();
+  const id = `${vendorKey}::${chosenSiteId}`;
+  const existing = await database.matchFeedback.get(id);
+  await database.matchFeedback.put({
+    id,
+    vendorKey,
+    siteTripId: chosenSiteId,
+    count: (existing?.count ?? 0) + 1,
+    wrongCount: existing?.wrongCount ?? 0,
+    lastAt: ts,
+  });
+
+  if (rejectedSiteId && rejectedSiteId !== chosenSiteId && rejectedSiteId !== '__unclassified__') {
+    const rejId = `${vendorKey}::${rejectedSiteId}`;
+    const existingRej = await database.matchFeedback.get(rejId);
+    await database.matchFeedback.put({
+      id: rejId,
+      vendorKey,
+      siteTripId: rejectedSiteId,
+      count: existingRej?.count ?? 0,
+      wrongCount: (existingRej?.wrongCount ?? 0) + 1,
+      lastAt: ts,
+    });
+  }
 }
 
 export async function softDeleteSiteTrip(

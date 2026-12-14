@@ -18,18 +18,33 @@ export interface JobExportInput {
   bookings: Booking[];
   expenses: Expense[];
   documents: DocumentRecord[];
+  includeExpenseIds?: Set<string> | string[];
+  dateRange?: { start?: string; end?: string };
+  includeProjectNotes?: boolean;
+  includeCancelledBookings?: boolean;
 }
 
 export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<ExcelJS.Workbook> {
   const { siteTrip, bookings, expenses, documents } = input;
+  const expenseIds = input.includeExpenseIds ? new Set(input.includeExpenseIds) : undefined;
+  const { start, end } = input.dateRange ?? {};
   const activeExpenses = expenses
-    .filter((e) => !e.deletedAt)
+    .filter((expense) => {
+      const date = expense.date.slice(0, 10);
+      return !expense.deletedAt && (!expenseIds || expenseIds.has(expense.id)) &&
+        (!start || date >= start.slice(0, 10)) && (!end || date <= end.slice(0, 10));
+    })
     .sort((a, b) => a.date.localeCompare(b.date));
   const activeBookings = bookings
-    .filter((b) => !b.deletedAt)
+    .filter((booking) => !booking.deletedAt && (input.includeCancelledBookings !== false || booking.status !== 'cancelled'))
     .sort((a, b) => a.startAt.localeCompare(b.startAt));
-  const docMap = new Map(documents.map((d) => [d.id, d.filename]));
+  const docMap = new Map(documents.filter((doc) => !doc.deletedAt).map((doc) => [doc.id, doc.filename]));
   const financials = computeSiteFinancials(activeExpenses);
+  const currencyOf = (expense: Expense) => expense.currency?.trim().toUpperCase() || 'USD';
+  const currencies = [...new Set(activeExpenses.map(currencyOf))].sort();
+  const mixedCurrencies = currencies.length > 1;
+  const currency = currencies[0] ?? 'USD';
+  const moneyFormat = !mixedCurrencies && currency === 'USD' ? '$#,##0.00;($#,##0.00);"-"' : '#,##0.00;(#,##0.00);"-"';
 
   const wb = new ExcelJS.Workbook();
   wb.creator = 'SiteTrac';
@@ -46,19 +61,19 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
     { width: 32 },
   ];
 
-  const titleRow = summarySheet.addRow([`SiteTrac Expense Report — ${siteTrip.siteName}`]);
+  const titleRow = summarySheet.addRow([`SiteTrac Expense Report - ${siteTrip.siteName}`]);
   titleRow.font = { bold: true, size: 15, color: { argb: 'FF0F172A' } };
   summarySheet.mergeCells('A1:D1');
 
   summarySheet.addRow([]);
-  summarySheet.addRow(['Project / Site Name', siteTrip.siteName, 'Job Code', siteTrip.jobCode || '—']);
+  summarySheet.addRow(['Project / Site Name', siteTrip.siteName, 'Job Code', siteTrip.jobCode || '-']);
   summarySheet.addRow([
     'Client / Customer',
-    siteTrip.clientName || '—',
+    siteTrip.clientName || '-',
     'Budget (USD)',
-    siteTrip.budget ? `$${siteTrip.budget.toFixed(2)}` : '—',
+    siteTrip.budget ? `$${siteTrip.budget.toFixed(2)}` : '-',
   ]);
-  summarySheet.addRow(['Location', siteTrip.location || '—', 'Status', siteTrip.status.toUpperCase()]);
+  summarySheet.addRow(['Location', siteTrip.location || '-', 'Status', siteTrip.status.toUpperCase()]);
   summarySheet.addRow([
     'Project Dates',
     `${siteTrip.startDate} to ${siteTrip.endDate}`,
@@ -68,7 +83,7 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
   summarySheet.addRow(['Exported At', new Date().toLocaleString(), '', '']);
   summarySheet.addRow([]);
 
-  const finHeader = summarySheet.addRow(['Financial Reconciliation', 'Amount (USD)', '', 'Notes']);
+  const finHeader = summarySheet.addRow(['Financial Reconciliation', mixedCurrencies ? 'See currencies below' : `Amount (${currency})`, '', 'Notes']);
   styleHeaderRow(finHeader);
 
   const lastExpRow = Math.max(2, activeExpenses.length + 1);
@@ -143,14 +158,15 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
   ]);
 
   for (const r of [grossRow, feeRow, refundRow, creditRow, netRow, reimbRow, compRow, billRow]) {
-    r.getCell(2).numFmt = '$#,##0.00;($#,##0.00);"-"';
+    if (mixedCurrencies) r.getCell(2).value = null;
+    r.getCell(2).numFmt = moneyFormat;
   }
   netRow.font = { bold: true, size: 12 };
   netRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0F2FE' } };
   billRow.font = { bold: true };
 
   summarySheet.addRow([]);
-  const catHeader = summarySheet.addRow(['Category Breakdown', 'Net Total (USD)', '', '']);
+  const catHeader = summarySheet.addRow(['Category Breakdown', mixedCurrencies ? 'See currencies below' : `Net Total (${currency})`, '', '']);
   styleHeaderRow(catHeader);
 
   const categories = Object.keys(EXPENSE_CATEGORY_LABELS) as ExpenseCategory[];
@@ -164,7 +180,8 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
         result: financials.byCategory[cat] ?? 0,
       },
     ]);
-    row.getCell(2).numFmt = '$#,##0.00;($#,##0.00);"-"';
+    if (mixedCurrencies) row.getCell(2).value = null;
+    row.getCell(2).numFmt = moneyFormat;
   }
   const catEndRow = summarySheet.rowCount;
   const catTotalRow = summarySheet.addRow([
@@ -172,9 +189,32 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
     { formula: `SUM(B${catStartRow}:B${catEndRow})`, result: financials.netJobTotal },
   ]);
   catTotalRow.font = { bold: true };
-  catTotalRow.getCell(2).numFmt = '$#,##0.00;($#,##0.00);"-"';
+  if (mixedCurrencies) catTotalRow.getCell(2).value = null;
+  catTotalRow.getCell(2).numFmt = moneyFormat;
 
-  if (siteTrip.notes.trim()) {
+  if (mixedCurrencies) {
+    summarySheet.addRow([]);
+    summarySheet.addRow(['Amounts are shown in their original currencies. No exchange rates were applied.']);
+    styleHeaderRow(summarySheet.addRow(['Currency', 'Net Total', 'Reimbursable', 'Client Billable']));
+    const itemized = "'Itemized Expenses'!";
+    const currencyRange = `${itemized}P2:P${lastExpRow}`;
+    const netRange = `${itemized}H2:H${lastExpRow}`;
+    const sourceRange = `${itemized}I2:I${lastExpRow}`;
+    const billableRange = `${itemized}L2:L${lastExpRow}`;
+    for (const code of currencies) {
+      const totals = computeSiteFinancials(activeExpenses.filter((expense) => currencyOf(expense) === code));
+      const rowNumber = summarySheet.rowCount + 1;
+      const row = summarySheet.addRow([
+        code,
+        { formula: `SUMIF(${currencyRange},A${rowNumber},${netRange})`, result: totals.netJobTotal },
+        { formula: `SUMIFS(${netRange},${currencyRange},A${rowNumber},${sourceRange},"Personal (Reimbursable)")`, result: totals.reimbursableTotal },
+        { formula: `SUMIF(${currencyRange},A${rowNumber},${billableRange})`, result: totals.clientBillableTotal },
+      ]);
+      for (const column of [2, 3, 4]) row.getCell(column).numFmt = moneyFormat;
+    }
+  }
+
+  if (input.includeProjectNotes && siteTrip.notes.trim()) {
     summarySheet.addRow([]);
     const notesHdr = summarySheet.addRow(['Site Notes']);
     notesHdr.font = { bold: true };
@@ -201,6 +241,7 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
     { header: 'Review Status', key: 'review', width: 16 },
     { header: 'Receipt File', key: 'receipt', width: 24 },
     { header: 'Notes', key: 'notes', width: 34 },
+    { header: 'Currency', key: 'currency', width: 11 },
   ];
   styleHeaderRow(expSheet.getRow(1));
 
@@ -223,12 +264,13 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
       review: exp.reviewStatus === 'needs_review' ? 'NEEDS REVIEW' : 'Confirmed',
       receipt: exp.receiptDocumentId ? docMap.get(exp.receiptDocumentId) ?? '' : '',
       notes: exp.notes || exp.reviewReason || '',
+      currency: currencyOf(exp),
     });
-    row.getCell('gross').numFmt = '$#,##0.00';
-    row.getCell('tax').numFmt = '$#,##0.00';
+    row.getCell('gross').numFmt = moneyFormat;
+    row.getCell('tax').numFmt = moneyFormat;
     row.getCell('markup').numFmt = '0.0%';
-    row.getCell('clientBillable').numFmt = '$#,##0.00;($#,##0.00);"-"';
-    row.getCell('net').numFmt = '$#,##0.00;($#,##0.00);"-"';
+    row.getCell('clientBillable').numFmt = moneyFormat;
+    row.getCell('net').numFmt = moneyFormat;
     if (exp.reviewStatus === 'needs_review') {
       row.getCell('review').fill = {
         type: 'pattern',
@@ -238,7 +280,7 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
     }
   }
 
-  if (activeExpenses.length > 0) {
+  if (activeExpenses.length > 0 && !mixedCurrencies) {
     const totalRow = expSheet.addRow({
       date: 'TOTAL',
       vendor: '',
@@ -250,9 +292,9 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
       net: { formula: `SUM(H2:H${activeExpenses.length + 1})`, result: financials.netJobTotal },
     });
     totalRow.font = { bold: true };
-    totalRow.getCell('gross').numFmt = '$#,##0.00';
-    totalRow.getCell('tax').numFmt = '$#,##0.00';
-    totalRow.getCell('net').numFmt = '$#,##0.00;($#,##0.00);"-"';
+    totalRow.getCell('gross').numFmt = moneyFormat;
+    totalRow.getCell('tax').numFmt = moneyFormat;
+    totalRow.getCell('net').numFmt = moneyFormat;
   }
 
   // ==================== SHEET 3: ITINERARY & CHANGE AUDIT ====================
@@ -278,7 +320,7 @@ export async function buildJobExpenseWorkbook(input: JobExportInput): Promise<Ex
         ? `${b.details.flightNumber} ${b.details.origin} → ${b.details.destination}`.trim()
         : b.details.type === 'hotel'
           ? `${b.details.propertyName}${b.details.address ? ` (${b.details.address})` : ''}`
-          : `${b.details.pickupLocation}${b.details.vehicleClass ? ` — ${b.details.vehicleClass}` : ''}`;
+          : `${b.details.pickupLocation}${b.details.vehicleClass ? ` - ${b.details.vehicleClass}` : ''}`;
 
     const lastRev = b.revisions[b.revisions.length - 1];
     const row = bkgSheet.addRow({

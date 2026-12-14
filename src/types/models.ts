@@ -75,6 +75,7 @@ export interface SiteTrip {
   status: TripStatus;
   notes: string;
   checklist?: ProjectChecklistItem[];
+  lastExportedAt?: string;
   isDemo?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -175,6 +176,23 @@ export type ExpenseInputMethod =
   | 'csv_import';
 export type ExpenseReviewStatus = 'confirmed' | 'needs_review';
 
+export type ExpenseReviewKind = 'project' | 'amount' | 'booking_change' | 'duplicate';
+
+export interface ExpenseMatchCandidate {
+  siteTripId: string;
+  score: number;
+  reasons: string[];
+}
+
+export interface MatchFeedback {
+  id: string; // `${vendorKey}::${siteTripId}`
+  vendorKey: string;
+  siteTripId: string;
+  count: number;
+  wrongCount?: number;
+  lastAt: string;
+}
+
 export interface Expense {
   id: string;
   siteTripId: string;
@@ -196,6 +214,12 @@ export interface Expense {
   inputMethod: ExpenseInputMethod;
   reviewStatus: ExpenseReviewStatus;
   reviewReason?: string;
+  reviewKind?: ExpenseReviewKind;
+  matchConfidence?: number;
+  matchReasons?: string[];
+  matchCandidates?: ExpenseMatchCandidate[];
+  assignedBy?: 'user' | 'auto' | 'email_rule';
+  submittedAt?: string;
   receiptDocumentId?: string;
   sourceEmailId?: string;
   notes?: string;
@@ -261,6 +285,8 @@ export interface AppSettings {
   calendarId?: string;
   calendarName: string;
   lastGmailSyncAt?: string;
+  lastGmailHistoryId?: string;
+  gmailMailboxEmail?: string;
   lastOutlookSyncAt?: string;
   lastDriveSyncAt?: string;
   lastSupabaseSyncAt?: string;
@@ -287,6 +313,9 @@ export const ParsedBookingEventSchema = z.object({
   currency: z.string().optional(),
   summary: z.string(),
   siteHint: z.string().optional(),
+  jobCodeCandidates: z.array(z.string()).optional(),
+  vendorCity: z.string().optional(),
+  vendorState: z.string().optional(),
   expense: z
     .object({
       vendor: z.string(),
@@ -364,6 +393,9 @@ export const ParsedExpenseSchema = z.object({
     .enum(['charge', 'refund', 'travel_credit', 'change_fee', 'cancellation_fee'])
     .optional(),
   siteHint: z.string().optional(),
+  jobCodeCandidates: z.array(z.string()).optional(),
+  vendorCity: z.string().optional(),
+  vendorState: z.string().optional(),
   notes: z.string().optional(),
 });
 

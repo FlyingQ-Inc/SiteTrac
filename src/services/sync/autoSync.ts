@@ -1,5 +1,5 @@
 import { db, getSettings, saveSettings } from '../../db/database';
-import { GmailProvider, runEmailSyncAndReconcile } from '../email/emailProvider';
+import { EmailSyncIncompleteError, GmailProvider, runEmailSyncAndReconcile, type EmailSyncRunSummary } from '../email/emailProvider';
 import { syncBookingToGoogleCalendar } from '../google/calendarSync';
 import {
   connectGoogleAccount,
@@ -32,6 +32,7 @@ export interface AutoSyncState {
   lastDriveSyncAt?: string;
   lastSupabaseSyncAt?: string;
   lastGmailSyncAt?: string;
+  gmailError?: string;
   connectedEmail?: string;
   cloudEmail?: string;
   hasGoogleClientId: boolean;
@@ -46,7 +47,23 @@ let currentState: AutoSyncState = {
   hasSupabaseCloud: isSupabaseConfigured(),
 };
 
+interface AutoSyncOptions {
+  includeGmail?: boolean;
+  interactive?: boolean;
+  forceDrive?: boolean;
+  reason?: string;
+}
+
+interface SyncRequest {
+  includeGmail: boolean;
+  interactive: boolean;
+  forceDrive: boolean;
+  bypassGmailPreference: boolean;
+}
+
 let activeRun: Promise<void> | null = null;
+let activeRequest: SyncRequest | undefined;
+let queuedRequest: SyncRequest | undefined;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let periodicTimer: ReturnType<typeof setInterval> | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -113,9 +130,12 @@ async function ensureConnected(interactive = false): Promise<boolean> {
     lastGmailSyncAt: settings.lastGmailSyncAt,
   });
 
-  if (!clientId) return false;
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    emit({ phase: 'offline', detail: 'Offline — changes saved locally' });
+  if (!clientId) {
+    emit({ phase: 'needs_reconnect', detail: 'Configure Google in Settings to sync Gmail or Drive' });
+    return false;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    emit({ phase: 'offline', detail: 'Offline - changes saved locally' });
     return false;
   }
 
@@ -171,168 +191,216 @@ async function ensureConnected(interactive = false): Promise<boolean> {
     return true;
   }
 
-  emit({ phase: 'needs_reconnect', detail: 'Google session expired — 1-click reconnect' });
+  emit({ phase: 'needs_reconnect', detail: 'Google session expired - 1-click reconnect' });
   return false;
 }
 
-/**
- * Runs a full automated sync cycle:
- * 1. Ensures Google auth (silent reconnect or interactive if requested)
- * 2. Pulls + pushes Google Drive (if autoSyncDrive enabled or forced)
- * 3. Runs Gmail sync + calendar updates (if includeGmail & autoSyncGmailOnOpen)
- * 4. Pushes back to Drive if Gmail imported new records/PDFs
- */
-export async function runAutomatedSync(options: {
-  includeGmail?: boolean;
-  interactive?: boolean;
-  forceDrive?: boolean;
-  reason?: string;
-} = {}): Promise<void> {
-  if (activeRun) return activeRun;
+export function runAutomatedSync(options: AutoSyncOptions = {}): Promise<void> {
+  const request: SyncRequest = {
+    includeGmail: Boolean(options.includeGmail),
+    interactive: Boolean(options.interactive),
+    forceDrive: Boolean(options.forceDrive),
+    bypassGmailPreference: Boolean(options.includeGmail && (
+      options.interactive || !options.reason || options.reason.startsWith('manual')
+    )),
+  };
+  if (activeRun && activeRequest) {
+    const needsFollowUp =
+      (request.includeGmail && !activeRequest.includeGmail) ||
+      (request.interactive && !activeRequest.interactive) ||
+      (request.forceDrive && !activeRequest.forceDrive) ||
+      (request.bypassGmailPreference && !activeRequest.bypassGmailPreference);
+    if (needsFollowUp || queuedRequest) {
+      queuedRequest = {
+        includeGmail: request.includeGmail || Boolean(queuedRequest?.includeGmail),
+        interactive: request.interactive || Boolean(queuedRequest?.interactive),
+        forceDrive: request.forceDrive || Boolean(queuedRequest?.forceDrive),
+        bypassGmailPreference: request.bypassGmailPreference || Boolean(queuedRequest?.bypassGmailPreference),
+      };
+    }
+    return activeRun;
+  }
 
-  activeRun = (async () => {
+  activeRequest = request;
+  activeRun = Promise.resolve().then(async () => {
     try {
-      const settings = await getSettings();
-      const cloudSession = await getSupabaseSession();
-      const shouldSupabase =
-        Boolean(cloudSession?.user) &&
-        (settings.autoSyncSupabase ?? true) &&
-        (typeof navigator === 'undefined' || navigator.onLine);
-
-      emit({
-        hasSupabaseCloud: isSupabaseConfigured(),
-        cloudEmail: cloudSession?.user?.email ?? undefined,
-        lastSupabaseSyncAt: settings.lastSupabaseSyncAt,
-      });
-
-      let cloudSummaryText = '';
-      if (shouldSupabase) {
-        emit({ phase: 'syncing', detail: 'Syncing SiteTrac Cloud…' });
-        isApplyingRemoteSync = true;
-        try {
-          const cloudRes = await runSupabaseCloudSync();
-          cloudSummaryText = `Cloud ↓${cloudRes.pulledRecords} ↑${cloudRes.pushedRecords}`;
-        } finally {
-          isApplyingRemoteSync = false;
-        }
-      }
-
-      const connected = await ensureConnected(Boolean(options.interactive));
-      if (!connected) {
-        if (shouldSupabase) {
-          const fresh = await getSettings();
-          lastSyncCompletedMs = Date.now();
-          emit({
-            phase: 'synced',
-            detail: cloudSummaryText || 'Cloud up to date',
-            lastSupabaseSyncAt: fresh.lastSupabaseSyncAt,
-            cloudEmail: cloudSession?.user?.email ?? undefined,
-          });
-        }
-        return;
-      }
-
-      const session = getGoogleSessionInfo();
-      const shouldDrive = (options.forceDrive || settings.autoSyncDrive) && session.hasDriveScope;
-      const shouldGmail = Boolean(options.includeGmail && settings.autoSyncGmailOnOpen && session.hasGmailScope);
-
-      if (!shouldDrive && !shouldGmail) {
-        emit({
-          phase: 'synced',
-          detail: cloudSummaryText || 'Connected',
-          connectedEmail: session.email,
-          cloudEmail: cloudSession?.user?.email ?? undefined,
-        });
-        return;
-      }
-
-      emit({
-        phase: 'syncing',
-        detail: shouldDrive && shouldGmail ? 'Syncing Drive & Gmail…' : shouldDrive ? 'Syncing Drive…' : 'Checking Gmail…',
-      });
-
-      let driveSummaryText = '';
-      if (shouldDrive) {
-        isApplyingRemoteSync = true;
-        try {
-          const res = await runBidirectionalSync(new GoogleDriveSyncAdapter());
-          driveSummaryText = `Drive ↓${res.pulledRecords} ↑${res.pushedRecords}`;
-        } finally {
-          isApplyingRemoteSync = false;
-        }
-      }
-
-      let gmailChanged = false;
-      let gmailSummaryText = '';
-      if (shouldGmail) {
-        try {
-          const summary = await runEmailSyncAndReconcile(new GmailProvider());
-          if (settings.autoSyncCalendar && summary.touchedBookings.length > 0) {
-            for (const b of summary.touchedBookings) {
-              const site = await db.siteTrips.get(b.siteTripId);
-              if (site) await syncBookingToGoogleCalendar(b, site).catch(() => {});
-            }
-          }
-          const changes = summary.created + summary.modified + summary.cancelled + summary.expensesLogged;
-          gmailChanged = changes > 0;
-          if (gmailChanged) {
-            gmailSummaryText = `Gmail +${changes}`;
-          }
-        } catch {
-          // Non-fatal background Gmail failure — Drive status still succeeds
-        }
-      }
-
-      // Push newly imported Gmail records/PDFs straight up to Drive & SiteTrac Cloud
-      if (gmailChanged && shouldDrive) {
-        isApplyingRemoteSync = true;
-        try {
-          const res2 = await runBidirectionalSync(new GoogleDriveSyncAdapter());
-          driveSummaryText = `Drive ↓${res2.pulledRecords} ↑${res2.pushedRecords}`;
-        } finally {
-          isApplyingRemoteSync = false;
-        }
-      }
-      if (gmailChanged && shouldSupabase) {
-        isApplyingRemoteSync = true;
-        try {
-          const cloudRes2 = await runSupabaseCloudSync();
-          cloudSummaryText = `Cloud ↓${cloudRes2.pulledRecords} ↑${cloudRes2.pushedRecords}`;
-        } finally {
-          isApplyingRemoteSync = false;
-        }
-      }
-
-      const freshSettings = await getSettings();
-      lastSyncCompletedMs = Date.now();
-      const parts = [cloudSummaryText, driveSummaryText, gmailSummaryText].filter(Boolean);
-      emit({
-        phase: 'synced',
-        detail: parts.length > 0 ? parts.join(' • ') : 'Up to date',
-        lastDriveSyncAt: freshSettings.lastDriveSyncAt,
-        lastSupabaseSyncAt: freshSettings.lastSupabaseSyncAt,
-        lastGmailSyncAt: freshSettings.lastGmailSyncAt,
-        connectedEmail: getGoogleSessionInfo().email,
-        cloudEmail: cloudSession?.user?.email ?? undefined,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sync failed';
-      if (/401|403|connect your google/i.test(msg)) {
-        emit({ phase: 'needs_reconnect', detail: 'Reconnect Google to resume sync' });
-      } else {
-        emit({ phase: 'error', detail: msg.slice(0, 120) });
+      while (activeRequest) {
+        await executeSync(activeRequest);
+        activeRequest = queuedRequest;
+        queuedRequest = undefined;
       }
     } finally {
       activeRun = null;
     }
-  })();
-
+  });
   return activeRun;
+}
+
+async function executeSync(options: SyncRequest): Promise<void> {
+  try {
+    if (options.includeGmail) emit({ gmailError: undefined });
+    const settings = await getSettings();
+    const cloudSession = await getSupabaseSession();
+    const shouldSupabase =
+      Boolean(cloudSession?.user) &&
+      (settings.autoSyncSupabase ?? true) &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+    emit({
+      hasSupabaseCloud: isSupabaseConfigured(),
+      cloudEmail: cloudSession?.user?.email ?? undefined,
+      lastSupabaseSyncAt: settings.lastSupabaseSyncAt,
+    });
+
+    const errors: string[] = [];
+    let cloudSummaryText = '';
+    if (shouldSupabase) {
+      emit({ phase: 'syncing', detail: 'Syncing SiteTrac Cloud…' });
+      isApplyingRemoteSync = true;
+      try {
+        const cloudRes = await runSupabaseCloudSync();
+        cloudSummaryText = `Cloud ↓${cloudRes.pulledRecords} ↑${cloudRes.pushedRecords}`;
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : 'SiteTrac Cloud sync failed');
+      } finally {
+        isApplyingRemoteSync = false;
+      }
+    }
+
+    const connected = await ensureConnected(Boolean(options.interactive));
+    if (!connected) {
+      if (options.bypassGmailPreference) {
+        const gmailError = currentState.detail;
+        emit({ gmailError, detail: [gmailError, ...errors].filter(Boolean).join(' • ') });
+      } else if (errors.length) {
+        emit({ phase: 'error', detail: errors.join(' • ') });
+      } else if (shouldSupabase) {
+        const fresh = await getSettings();
+        lastSyncCompletedMs = Date.now();
+        emit({
+          phase: 'synced',
+          detail: cloudSummaryText || 'Cloud up to date',
+          lastSupabaseSyncAt: fresh.lastSupabaseSyncAt,
+          cloudEmail: cloudSession?.user?.email ?? undefined,
+        });
+      }
+      return;
+    }
+
+    const session = getGoogleSessionInfo();
+    const shouldDrive = (options.forceDrive || settings.autoSyncDrive) && session.hasDriveScope;
+    const wantsGmail = options.includeGmail && (settings.autoSyncGmailOnOpen || options.bypassGmailPreference);
+    const shouldGmail = wantsGmail && session.hasGmailScope;
+    let gmailError = wantsGmail && !session.hasGmailScope
+      ? 'Reconnect Google and grant Gmail access to sync mail.'
+      : currentState.gmailError;
+
+    if (options.bypassGmailPreference && gmailError && !shouldDrive) {
+      emit({ phase: 'needs_reconnect', detail: gmailError, gmailError });
+      return;
+    }
+
+    if (!shouldDrive && !shouldGmail) {
+      emit({
+        phase: errors.length || gmailError ? 'error' : 'synced',
+        detail: [...errors, gmailError].filter(Boolean).join(' • ') || cloudSummaryText || 'Connected',
+        gmailError,
+        connectedEmail: session.email,
+        cloudEmail: cloudSession?.user?.email ?? undefined,
+      });
+      return;
+    }
+
+    emit({
+      phase: 'syncing',
+      detail: shouldDrive && shouldGmail ? 'Syncing Drive & Gmail…' : shouldDrive ? 'Syncing Drive…' : 'Checking Gmail…',
+    });
+
+    let driveSummaryText = '';
+    if (shouldDrive) {
+      isApplyingRemoteSync = true;
+      try {
+        const res = await runBidirectionalSync(new GoogleDriveSyncAdapter());
+        driveSummaryText = `Drive ↓${res.pulledRecords} ↑${res.pushedRecords}`;
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : 'Google Drive sync failed');
+      } finally {
+        isApplyingRemoteSync = false;
+      }
+    }
+
+    let gmailSummary: EmailSyncRunSummary | undefined;
+    if (shouldGmail) {
+      try {
+        gmailSummary = await runEmailSyncAndReconcile(new GmailProvider());
+      } catch (error) {
+        gmailError = error instanceof Error ? error.message : 'Gmail sync failed';
+        if (error instanceof EmailSyncIncompleteError) gmailSummary = error.summary;
+      }
+    }
+    if (settings.autoSyncCalendar && gmailSummary) {
+      for (const booking of gmailSummary.touchedBookings) {
+        const site = await db.siteTrips.get(booking.siteTripId);
+        if (site) await syncBookingToGoogleCalendar(booking, site).catch(() => {});
+      }
+    }
+    const gmailChanges = gmailSummary
+      ? gmailSummary.created + gmailSummary.modified + gmailSummary.cancelled + gmailSummary.expensesLogged
+      : 0;
+    const gmailChanged = gmailChanges > 0;
+
+    // Push newly imported Gmail records/PDFs straight up to Drive & SiteTrac Cloud
+    if (gmailChanged && shouldDrive && driveSummaryText) {
+      isApplyingRemoteSync = true;
+      try {
+        const res2 = await runBidirectionalSync(new GoogleDriveSyncAdapter());
+        driveSummaryText = `Drive ↓${res2.pulledRecords} ↑${res2.pushedRecords}`;
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : 'Google Drive sync failed');
+      } finally {
+        isApplyingRemoteSync = false;
+      }
+    }
+    if (gmailChanged && shouldSupabase && cloudSummaryText) {
+      isApplyingRemoteSync = true;
+      try {
+        const cloudRes2 = await runSupabaseCloudSync();
+        cloudSummaryText = `Cloud ↓${cloudRes2.pulledRecords} ↑${cloudRes2.pushedRecords}`;
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : 'SiteTrac Cloud sync failed');
+      } finally {
+        isApplyingRemoteSync = false;
+      }
+    }
+
+    const freshSettings = await getSettings();
+    lastSyncCompletedMs = Date.now();
+    const parts = [cloudSummaryText, driveSummaryText, gmailChanged ? `Gmail +${gmailChanges}` : ''].filter(Boolean);
+    emit({
+      phase: gmailError && /401|403|reconnect/i.test(gmailError)
+        ? 'needs_reconnect'
+        : errors.length || gmailError ? 'error' : 'synced',
+      detail: [...errors, gmailError].filter(Boolean).join(' • ') || parts.join(' • ') || 'Up to date',
+      gmailError,
+      lastDriveSyncAt: freshSettings.lastDriveSyncAt,
+      lastSupabaseSyncAt: freshSettings.lastSupabaseSyncAt,
+      lastGmailSyncAt: freshSettings.lastGmailSyncAt,
+      connectedEmail: getGoogleSessionInfo().email,
+      cloudEmail: cloudSession?.user?.email ?? undefined,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Sync failed';
+    if (/401|403|connect your google/i.test(msg)) {
+      emit({ phase: 'needs_reconnect', detail: 'Reconnect Google to resume sync' });
+    } else {
+      emit({ phase: 'error', detail: msg.slice(0, 120) });
+    }
+  }
 }
 
 export function scheduleDebouncedDriveSync(delayMs = 6000): void {
   if (isApplyingRemoteSync) return;
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
     debounceTimer = null;
@@ -389,7 +457,7 @@ export function startAutoSyncManager(): () => void {
   // Periodic background Drive sync every 5 minutes while app stays open
   periodicTimer = setInterval(() => {
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     void runAutomatedSync({ includeGmail: false, reason: 'periodic' });
   }, 5 * 60_000);
 

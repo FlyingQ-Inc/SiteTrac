@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Car, Hotel, Plane, X } from 'lucide-react';
-import type { Booking, BookingDetails, BookingType } from '../types/models';
+import { localTodayYmd, type Booking, type BookingDetails, type BookingType } from '../types/models';
 
 interface BookingModalProps {
   existing?: Booking;
@@ -21,7 +21,7 @@ interface BookingModalProps {
 
 function toLocalInput(iso?: string, fallbackDate?: string, defaultTime = '09:00'): string {
   if (!iso) {
-    const day = fallbackDate || new Date().toISOString().slice(0, 10);
+    const day = fallbackDate || localTodayYmd();
     return `${day}T${defaultTime}`;
   }
   return iso.slice(0, 16);
@@ -36,8 +36,10 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   const [type, setType] = useState<BookingType>(existing?.type ?? 'flight');
   const [vendor, setVendor] = useState(existing?.vendor ?? '');
   const [confirmationCode, setConfirmationCode] = useState(existing?.confirmationCode ?? '');
-  const [startAt, setStartAt] = useState(toLocalInput(existing?.startAt, defaultDate, '08:00'));
-  const [endAt, setEndAt] = useState(toLocalInput(existing?.endAt, defaultDate, '11:00'));
+  const initialStartInput = toLocalInput(existing?.startAt, defaultDate, '08:00');
+  const initialEndInput = toLocalInput(existing?.endAt, defaultDate, '11:00');
+  const [startAt, setStartAt] = useState(initialStartInput);
+  const [endAt, setEndAt] = useState(initialEndInput);
   const [costStr, setCostStr] = useState(
     existing?.estimatedCost !== undefined ? String(existing.estimatedCost) : '',
   );
@@ -88,9 +90,14 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     try {
       const parsedCost = costStr.trim() ? Number.parseFloat(costStr) : undefined;
       const cleanVendor = vendor.trim() || propertyName.trim() || 'Travel Vendor';
+      // Start from the existing details of the same type so fields this form does not show
+      // (cabin, ticketNumber, cancellationDeadline, nights) survive an edit.
+      const prev = existing && existing.details.type === type ? existing.details : undefined;
       let details: BookingDetails;
       if (type === 'flight') {
+        const base = prev?.type === 'flight' ? prev : undefined;
         details = {
+          ...base,
           type: 'flight',
           airline: cleanVendor,
           flightNumber: flightNumber.trim(),
@@ -99,14 +106,18 @@ export const BookingModal: React.FC<BookingModalProps> = ({
           seat: seat.trim() || undefined,
         };
       } else if (type === 'hotel') {
+        const base = prev?.type === 'hotel' ? prev : undefined;
         details = {
+          ...base,
           type: 'hotel',
           propertyName: propertyName.trim() || cleanVendor,
           address: address.trim() || undefined,
           roomType: roomType.trim() || undefined,
         };
       } else {
+        const base = prev?.type === 'car' ? prev : undefined;
         details = {
+          ...base,
           type: 'car',
           agency: cleanVendor,
           pickupLocation: pickupLocation.trim(),
@@ -115,12 +126,17 @@ export const BookingModal: React.FC<BookingModalProps> = ({
         };
       }
 
+      // Keep the stored ISO value (with its timezone offset) when the user did not touch the input.
+      const finalStartAt =
+        existing && startAt === initialStartInput ? existing.startAt : startAt;
+      const finalEndAt = existing && endAt === initialEndInput ? existing.endAt : endAt;
+
       await onSave({
         type,
         vendor: cleanVendor,
         confirmationCode: confirmationCode.trim().toUpperCase(),
-        startAt,
-        endAt,
+        startAt: finalStartAt,
+        endAt: finalEndAt,
         estimatedCost: parsedCost !== undefined && Number.isFinite(parsedCost) ? parsedCost : undefined,
         notes: notes.trim() || undefined,
         details,

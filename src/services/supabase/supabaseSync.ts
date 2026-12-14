@@ -297,6 +297,22 @@ export function rowToDocument(r: DbDocumentRow): DocumentRecord {
 
 // ---------- Bidirectional Cloud Sync (Dexie <-> Supabase Postgres + Storage) ----------
 
+const PAGE_SIZE = 1000;
+
+export interface CloudAttachmentIssue {
+  operation: 'list' | 'upload' | 'download' | 'skip';
+  sha256?: string;
+  message: string;
+}
+
+export class CloudAttachmentSyncError extends Error {
+  constructor(readonly issues: CloudAttachmentIssue[], readonly progress: SyncRunResult) {
+    const first = issues[0];
+    super(`Cloud attachment sync incomplete (${issues.length}): ${first.message}`);
+    this.name = 'CloudAttachmentSyncError';
+  }
+}
+
 export async function runSupabaseCloudSync(
   database: SiteTracDB = db,
 ): Promise<SyncRunResult> {
@@ -312,39 +328,48 @@ export async function runSupabaseCloudSync(
   let pulledAttachments = 0;
   let pushedAttachments = 0;
 
-  // 1. Fetch all 4 collections from Postgres in parallel (strictly scoped by RLS to auth.uid())
-  const [tripsRes, bookingsRes, expensesRes, docsRes] = await Promise.all([
-    client.from('site_trips').select('*'),
-    client.from('bookings').select('*'),
-    client.from('expenses').select('*'),
-    client.from('documents').select('*'),
+  async function readRows<T>(table: string): Promise<T[]> {
+    const rows: T[] = [];
+    for (let offset = 0; ; offset += PAGE_SIZE) {
+      const { data, error } = await client!.from(table)
+        .select('*')
+        .eq('user_id', userId)
+        .order('id')
+        .range(offset, offset + PAGE_SIZE - 1);
+      if (error) throw new Error(`Cloud sync (${table}): ${error.message}`);
+      const page = (data ?? []) as T[];
+      rows.push(...page);
+      if (page.length < PAGE_SIZE) return rows;
+    }
+  }
+
+  const [trips, bookings, expenses, documents] = await Promise.all([
+    readRows<DbSiteTripRow>('site_trips'),
+    readRows<DbBookingRow>('bookings'),
+    readRows<DbExpenseRow>('expenses'),
+    readRows<DbDocumentRow>('documents'),
   ]);
 
-  if (tripsRes.error) throw new Error(`Cloud sync (projects): ${tripsRes.error.message}`);
-  if (bookingsRes.error) throw new Error(`Cloud sync (bookings): ${bookingsRes.error.message}`);
-  if (expensesRes.error) throw new Error(`Cloud sync (expenses): ${expensesRes.error.message}`);
-  if (docsRes.error) throw new Error(`Cloud sync (documents): ${docsRes.error.message}`);
-
   const remoteTrips = new Map<string, SiteTrip>(
-    ((tripsRes.data ?? []) as DbSiteTripRow[]).map((r) => {
+    trips.map((r) => {
       const rec = rowToSiteTrip(r);
       return [rec.id, rec];
     }),
   );
   const remoteBookings = new Map<string, Booking>(
-    ((bookingsRes.data ?? []) as DbBookingRow[]).map((r) => {
+    bookings.map((r) => {
       const rec = rowToBooking(r);
       return [rec.id, rec];
     }),
   );
   const remoteExpenses = new Map<string, Expense>(
-    ((expensesRes.data ?? []) as DbExpenseRow[]).map((r) => {
+    expenses.map((r) => {
       const rec = rowToExpense(r);
       return [rec.id, rec];
     }),
   );
   const remoteDocs = new Map<string, DocumentRecord>(
-    ((docsRes.data ?? []) as DbDocumentRow[]).map((r) => {
+    documents.map((r) => {
       const rec = rowToDocument(r);
       return [rec.id, rec];
     }),
@@ -447,54 +472,78 @@ export async function runSupabaseCloudSync(
     pushedRecords += docsToPush.length;
   }
 
-  // 5. Sync content-addressed attachments via private Storage bucket `receipts/<userId>/<sha256>`
+  const issues: CloudAttachmentIssue[] = [];
+  const bucket = client.storage.from(RECEIPTS_BUCKET);
   const remoteHashes = new Set<string>();
-  const { data: listedFiles } = await client.storage
-    .from(RECEIPTS_BUCKET)
-    .list(userId, { limit: 1000 });
-  for (const f of listedFiles ?? []) {
-    if (f.name) remoteHashes.add(f.name);
-  }
-
-  const localBlobs = await database.documentBlobs.toArray();
-  const localHashSet = new Set(localBlobs.map((b) => b.sha256));
-
-  for (const b of localBlobs) {
-    if (remoteHashes.has(b.sha256)) continue;
-    if (b.blob.size > MAX_CLOUD_ATTACHMENT_BYTES) continue;
-    const { error } = await client.storage
-      .from(RECEIPTS_BUCKET)
-      .upload(`${userId}/${b.sha256}`, b.blob, {
-        contentType: b.mimeType || 'application/octet-stream',
-        upsert: false,
-      });
-    if (!error) {
-      remoteHashes.add(b.sha256);
-      pushedAttachments++;
+  let listingComplete = true;
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    const { data: files, error } = await bucket.list(userId, {
+      limit: PAGE_SIZE,
+      offset,
+      sortBy: { column: 'name', order: 'asc' },
+    });
+    if (error) {
+      issues.push({ operation: 'list', message: `Could not list cloud receipts: ${error.message}` });
+      listingComplete = false;
+      break;
     }
+    for (const file of files ?? []) {
+      if (file.name) remoteHashes.add(file.name);
+    }
+    if (!files || files.length < PAGE_SIZE) break;
   }
 
-  const activeDocs = (await database.documents.toArray()).filter((d) => !d.deletedAt);
-  for (const doc of activeDocs) {
-    if (localHashSet.has(doc.sha256) || !remoteHashes.has(doc.sha256)) continue;
-    const { data: blob, error } = await client.storage
-      .from(RECEIPTS_BUCKET)
-      .download(`${userId}/${doc.sha256}`);
-    if (!error && blob) {
-      await database.documentBlobs.put({
-        sha256: doc.sha256,
-        mimeType: doc.mimeType || blob.type || 'application/octet-stream',
-        blob,
-      });
-      localHashSet.add(doc.sha256);
-      pulledAttachments++;
+  if (listingComplete) {
+    const localBlobs = await database.documentBlobs.toArray();
+    const localHashes = new Set(localBlobs.map((entry) => entry.sha256));
+
+    for (const entry of localBlobs) {
+      const { sha256, blob, mimeType } = entry;
+      if (remoteHashes.has(sha256)) continue;
+      if (blob.size > MAX_CLOUD_ATTACHMENT_BYTES) {
+        issues.push({ operation: 'skip', sha256, message: `Receipt ${sha256} exceeds the 10 MiB cloud limit.` });
+        continue;
+      }
+      try {
+        const { error } = await bucket.upload(`${userId}/${sha256}`, blob, {
+          contentType: mimeType || 'application/octet-stream',
+          upsert: false,
+        });
+        if (error) throw error;
+        remoteHashes.add(sha256);
+        pushedAttachments++;
+      } catch (error) {
+        const detail = error && typeof error === 'object' && 'message' in error ? error.message : String(error);
+        issues.push({ operation: 'upload', sha256, message: `Could not upload receipt ${sha256}: ${detail}` });
+      }
+    }
+
+    const checkedDownloads = new Set<string>();
+    const activeDocs = (await database.documents.toArray()).filter((doc) => !doc.deletedAt);
+    for (const doc of activeDocs) {
+      const { sha256 } = doc;
+      if (localHashes.has(sha256) || checkedDownloads.has(sha256)) continue;
+      checkedDownloads.add(sha256);
+      try {
+        if (!remoteHashes.has(sha256)) throw new Error('File is absent from cloud storage.');
+        const { data: blob, error } = await bucket.download(`${userId}/${sha256}`);
+        if (error) throw error;
+        if (!blob) throw new Error('Cloud storage returned an empty response.');
+        await database.documentBlobs.put({
+          sha256,
+          mimeType: doc.mimeType || blob.type || 'application/octet-stream',
+          blob,
+        });
+        pulledAttachments++;
+      } catch (error) {
+        const detail = error && typeof error === 'object' && 'message' in error ? error.message : String(error);
+        issues.push({ operation: 'download', sha256, message: `Could not download receipt ${sha256}: ${detail}` });
+      }
     }
   }
 
   const completedAt = nowIso();
-  await saveSettings({ lastSupabaseSyncAt: completedAt }, database);
-
-  return {
+  const progress = {
     adapter: 'SiteTrac Cloud',
     pulledRecords,
     pushedRecords,
@@ -502,4 +551,7 @@ export async function runSupabaseCloudSync(
     pushedAttachments,
     completedAt,
   };
+  if (issues.length) throw new CloudAttachmentSyncError(issues, progress);
+  await saveSettings({ lastSupabaseSyncAt: completedAt }, database);
+  return progress;
 }

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
-import type { SiteTrip, TripStatus } from '../types/models';
+import { localTodayYmd, type SiteTrip, type TripStatus } from '../types/models';
 
 interface SiteModalProps {
   existing?: SiteTrip;
@@ -19,7 +19,7 @@ interface SiteModalProps {
 }
 
 export const SiteModal: React.FC<SiteModalProps> = ({ existing, onClose, onSave }) => {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localTodayYmd();
   const [siteName, setSiteName] = useState(existing?.siteName ?? '');
   const [clientName, setClientName] = useState(existing?.clientName ?? '');
   const [jobCode, setJobCode] = useState(existing?.jobCode ?? '');

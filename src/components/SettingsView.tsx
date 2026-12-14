@@ -1,17 +1,23 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  Archive,
   CheckCircle2,
+  ChevronDown,
   Cloud,
   Copy,
   Database,
+  Download,
   FolderSync,
   KeyRound,
   Loader2,
   LogOut,
   Mail,
+  Moon,
   RefreshCw,
   Smartphone,
+  Sun,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { db, DEFAULT_SETTINGS, getSettings, saveSettings } from '../db/database';
 import {
@@ -29,6 +35,12 @@ import {
 import { testGeminiApiKey } from '../services/parsers/geminiParser';
 import { loadSampleWorkTravelData, removeDemoSites } from '../services/seedDemoData';
 import { runAutomatedSync } from '../services/sync/autoSync';
+import {
+  exportFullBackupBlob,
+  importFullBackupBlob,
+  triggerBackupDownload,
+} from '../services/sync/backupRestore';
+import { getTheme, setTheme, subscribeTheme, type ThemeMode } from '../services/theme';
 import {
   isFolderSyncSupported,
   LocalFolderSyncAdapter,
@@ -61,6 +73,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
   } | null>(null);
   const [transferCodeInput, setTransferCodeInput] = useState('');
   const [transferMsg, setTransferMsg] = useState<string | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [backupIncludeKeys, setBackupIncludeKeys] = useState(false);
+  const [lastBackupSummary, setLastBackupSummary] = useState<string | null>(null);
+  const [theme, setThemeState] = useState<ThemeMode>(getTheme());
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => subscribeTheme(setThemeState), []);
+
+  /** Save the BYO Google client ID and login hint (on blur or explicit Save). */
+  const persistGoogleIds = async (announce = false) => {
+    const current = await getSettings();
+    const clientId = settings.googleClientId.trim();
+    const hint = settings.googleLoginHint?.trim() || '';
+    if (!announce && current.googleClientId === clientId && (current.googleLoginHint ?? '') === hint) return;
+    const updated = await saveSettings({ googleClientId: clientId, googleLoginHint: hint });
+    // Keep any unsaved edits in other fields
+    setSettings((prev) => ({ ...prev, googleClientId: updated.googleClientId, googleLoginHint: updated.googleLoginHint }));
+    if (announce) {
+      setMessage('Google OAuth settings saved on this device.');
+      setError(null);
+    }
+  };
+
+  /** Download a full backup. Returns false if it failed. */
+  const handleBackup = async (): Promise<boolean> => {
+    setBusy('backup');
+    setError(null);
+    try {
+      const { blob, filename, summary } = await exportFullBackupBlob({ includeApiKeys: backupIncludeKeys });
+      triggerBackupDownload(blob, filename);
+      const text = `Backup saved (${filename}): ${summary.siteTrips} projects, ${summary.expenses} costs, ${summary.bookings} bookings, ${summary.documents} files${
+        summary.skippedBlobs > 0 ? `, ${summary.skippedBlobs} files missing on this device` : ''
+      }.`;
+      setLastBackupSummary(text);
+      setMessage(text);
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? `Backup failed: ${err.message}` : 'Backup failed.');
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRestore = async (file: File) => {
+    const replace = window.confirm(
+      'Restore this backup.\n\nOK: replace everything on this device with the backup.\nCancel: merge it (newer records win, nothing is deleted).',
+    );
+    if (replace && !window.confirm('Replace all local data with the backup? Anything not in the backup will be removed.')) {
+      return;
+    }
+    setBusy('restore');
+    setError(null);
+    try {
+      const summary = await importFullBackupBlob(file, { mode: replace ? 'replace' : 'merge' });
+      setSettings(await getSettings());
+      const text = `Restored ${summary.siteTrips} projects, ${summary.expenses} costs, ${summary.bookings} bookings, and ${summary.documents} files (${replace ? 'replaced' : 'merged'}).`;
+      setLastBackupSummary(text);
+      setMessage(text);
+    } catch (err) {
+      setError(err instanceof Error ? `Restore failed: ${err.message}` : 'Restore failed.');
+    } finally {
+      setBusy(null);
+    }
+  };
 
   useEffect(() => {
     void getSettings().then(setSettings);
@@ -126,7 +203,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
       }
       setGoogleSession(getGoogleSessionInfo());
       setMessage(
-        `Connected Google account (${res.email || 'authorized'}) — saved for automatic silent reconnect & Drive sync.`,
+        `Connected Google account (${res.email || 'authorized'}). Saved for automatic silent reconnect & Drive sync.`,
       );
       if (settings.autoSyncDrive) {
         void runAutomatedSync({ includeGmail: true, reason: 'post_connect' });
@@ -186,11 +263,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
         </p>
       </div>
 
-      {topSlot}
-
-      {/* 0. SiteTrac Cloud Account (Supabase Auth + Postgres Sync + Private Receipt Vault + AI Proxy) */}
-      <CloudAccountCard />
-
       {message && (
         <div className="flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
           <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
@@ -202,6 +274,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
           {error}
         </div>
       )}
+
+      <div className="pt-2">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">1. Account &amp; Sync</h2>
+        <p className="text-xs text-slate-500">Sign in, connect Google, and keep a backup.</p>
+      </div>
+
+      <CloudAccountCard />
 
       {/* 1. Google Account (Gmail + Calendar + Drive) */}
       <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
@@ -233,36 +312,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
         </div>
 
         <div className="space-y-3">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-400">
-              Google OAuth 2.0 Web Client ID (see README.md for 2-minute setup)
-            </label>
-            <input
-              value={settings.googleClientId}
-              onChange={(e) => setSettings({ ...settings, googleClientId: e.target.value })}
-              placeholder="1234567890-abcdefg.apps.googleusercontent.com"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-400">
-              Travel Gmail Account (optional — forces Google to pick this account)
-            </label>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-slate-400">
+              {settings.googleClientId.trim()
+                ? `Using your Google OAuth client${settings.googleLoginHint ? ` · account ${settings.googleLoginHint}` : ''}.`
+                : 'Add your Google OAuth Client ID under Advanced to connect.'}
+            </p>
             <div className="flex gap-2">
-              <input
-                type="email"
-                value={settings.googleLoginHint ?? ''}
-                onChange={(e) => setSettings({ ...settings, googleLoginHint: e.target.value })}
-                placeholder="yourname.sitetrac@gmail.com"
-                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
-              />
+              {!settings.googleClientId.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced(true)}
+                  className="inline-flex min-h-11 items-center rounded-xl border border-slate-700 px-3.5 text-sm text-slate-200 hover:bg-slate-800"
+                >
+                  Open Advanced
+                </button>
+              )}
               <button
-                disabled={busy === 'google'}
+                disabled={busy === 'google' || !settings.googleClientId.trim()}
                 onClick={() => void handleConnectGoogle()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
               >
                 {busy === 'google' ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-                {googleSession.connected ? 'Switch Account' : 'Connect Google'}
+                {googleSession.connected ? 'Switch account' : 'Connect Google'}
               </button>
             </div>
           </div>
@@ -368,31 +440,247 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
           )}
         </div>
 
-        {/* Optional Local Folder / Syncthing Adapter */}
-        {isFolderSyncSupported() && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800/80 bg-slate-950/40 p-3.5">
-            <div>
-              <p className="text-xs font-semibold text-slate-200">
-                Optional: Local Folder / Syncthing Sync
-              </p>
-              <p className="text-[11px] text-slate-400">
-                Uses the exact same conflict-safe folder structure for local backups or Syncthing.
-              </p>
-            </div>
+      </section>
+
+      {/* Backup & Restore */}
+      <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+        <div className="flex items-center gap-2.5">
+          <Archive className="h-5 w-5 text-sky-400" />
+          <div>
+            <h2 className="text-sm font-semibold text-white">Backup &amp; restore</h2>
+            <p className="text-xs text-slate-400">
+              One file with every project, cost, booking, and receipt on this device.
+            </p>
+          </div>
+        </div>
+        <label className="flex min-h-11 items-center gap-2.5 text-sm text-slate-300">
+          <input
+            type="checkbox"
+            checked={backupIncludeKeys}
+            onChange={(e) => setBackupIncludeKeys(e.target.checked)}
+            className="h-5 w-5"
+          />
+          Include API keys in the backup (keep the file private)
+        </label>
+        <input
+          ref={restoreInputRef}
+          type="file"
+          accept=".json,.zip,.sitetrac,application/json,application/zip"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (f) void handleRestore(f);
+          }}
+        />
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <button
+            type="button"
+            disabled={busy === 'backup'}
+            onClick={() => void handleBackup()}
+            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+          >
+            {busy === 'backup' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+            Export full backup
+          </button>
+          <button
+            type="button"
+            disabled={busy === 'restore'}
+            onClick={() => restoreInputRef.current?.click()}
+            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-slate-700 px-4 text-sm font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+          >
+            {busy === 'restore' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+            Import / restore backup
+          </button>
+        </div>
+        {lastBackupSummary && <p className="text-xs text-slate-400">{lastBackupSummary}</p>}
+      </section>
+
+      <div className="pt-2">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">2. Email import</h2>
+        <p className="text-xs text-slate-500">Pull bookings, hotel bills, and receipts from your inbox.</p>
+      </div>
+
+      {topSlot}
+
+      <div className="pt-2">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">3. App defaults</h2>
+        
+      </div>
+
+      {/* 1c. Default Mileage & Per-Diem Rates */}
+      <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+        <div>
+          <h2 className="text-sm font-semibold text-white">App defaults</h2>
+          <p className="text-xs text-slate-400">
+            Theme, currency, and the rates filled in when you log mileage or per diem.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2">
+          <span className="text-sm text-slate-200">Theme</span>
+          <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-800 bg-slate-950 p-1">
+            {(
+              [
+                ['dark', 'Warm dark', Moon],
+                ['light', 'Soft daylight', Sun],
+              ] as const
+            ).map(([mode, label, Icon]) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={theme === mode}
+                onClick={() => {
+                  setTheme(mode);
+                  setThemeState(mode);
+                }}
+                className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold ${
+                  theme === mode ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-400">Currency</label>
+            <input
+              value={settings.defaultCurrency}
+              maxLength={3}
+              onChange={(e) => setSettings({ ...settings, defaultCurrency: e.target.value.toUpperCase() })}
+              placeholder="USD"
+              className="min-h-11 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 font-mono text-base uppercase text-white focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-400">
+              IRS / Mileage Rate ($/mile)
+            </label>
+            <input
+              type="number"
+              step="0.01"
+              inputMode="decimal"
+              min="0"
+              value={settings.defaultMileageRate ?? 0.7}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  defaultMileageRate: Number.parseFloat(e.target.value) || 0,
+                })
+              }
+              className="min-h-11 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 font-mono text-base text-white focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-400">
+              Daily Per-Diem Rate ($/day)
+            </label>
+            <input
+              type="number"
+              step="1"
+              min="0"
+              value={settings.defaultPerDiemRate ?? 79}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  defaultPerDiemRate: Number.parseFloat(e.target.value) || 0,
+                })
+              }
+              className="min-h-11 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 font-mono text-base text-white focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <div className="flex items-end">
             <button
-              disabled={busy === 'folder'}
-              onClick={() => void handleFolderSync()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+              type="button"
+              onClick={() =>
+                void persist({
+                  defaultMileageRate: settings.defaultMileageRate ?? 0.7,
+                  defaultPerDiemRate: settings.defaultPerDiemRate ?? 79,
+                  defaultCurrency: (settings.defaultCurrency || 'USD').trim().toUpperCase().slice(0, 3) || 'USD',
+                })
+              }
+              className="min-h-11 w-full rounded-xl bg-sky-600 px-3.5 text-sm font-semibold text-white hover:bg-sky-500"
             >
-              {busy === 'folder' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <FolderSync className="h-3.5 w-3.5" />
-              )}
-              Sync Local Folder
+              Save defaults
             </button>
           </div>
-        )}
+        </div>
+      </section>
+
+      {/* 4. Advanced (collapsed by default) */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/50">
+        <button
+          type="button"
+          aria-expanded={showAdvanced}
+          aria-controls="settings-advanced"
+          onClick={() => setShowAdvanced((v) => !v)}
+          className="flex min-h-14 w-full items-center justify-between gap-3 px-4 py-3 text-left"
+        >
+          <span>
+            <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400">4. Advanced</span>
+            <span className="block text-sm text-slate-200">
+              Advanced: BYO Google OAuth Client ID, Gemini API Key, Transfer Code, Local Folder &amp; Data Tools
+            </span>
+          </span>
+          <ChevronDown className={`h-5 w-5 shrink-0 text-slate-400 transition ${showAdvanced ? 'rotate-180' : ''}`} />
+        </button>
+        {showAdvanced && (
+          <div id="settings-advanced" className="space-y-6 border-t border-slate-800 p-3 sm:p-4">
+      {/* Advanced: BYO Google OAuth client */}
+      <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+        <div>
+          <h2 className="text-sm font-semibold text-white">Google OAuth (bring your own client)</h2>
+          <p className="text-xs text-slate-400">
+            Saved when you leave a field or press Save. See README.md for the 2-minute setup.
+          </p>
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-medium text-slate-400" htmlFor="set-google-client">
+            Google OAuth 2.0 Web Client ID
+          </label>
+          <input
+            id="set-google-client"
+            value={settings.googleClientId}
+            onChange={(e) => setSettings({ ...settings, googleClientId: e.target.value })}
+            onBlur={() => void persistGoogleIds()}
+            placeholder="1234567890-abcdefg.apps.googleusercontent.com"
+            className="min-h-11 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-medium text-slate-400" htmlFor="set-google-hint">
+            Travel Gmail account (optional, makes Google pick this account)
+          </label>
+          <input
+            id="set-google-hint"
+            type="email"
+            value={settings.googleLoginHint ?? ''}
+            onChange={(e) => setSettings({ ...settings, googleLoginHint: e.target.value })}
+            onBlur={() => void persistGoogleIds()}
+            placeholder="yourname.sitetrac@gmail.com"
+            className="min-h-11 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-base text-white focus:border-sky-500 focus:outline-none"
+          />
+        </div>
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => void persistGoogleIds(true)}
+            className="min-h-11 rounded-xl border border-slate-700 px-4 text-sm text-slate-200 hover:bg-slate-800"
+          >
+            Save
+          </button>
+          <button
+            type="button"
+            disabled={busy === 'google' || !settings.googleClientId.trim()}
+            onClick={() => void handleConnectGoogle()}
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+          >
+            {busy === 'google' ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+            {googleSession.connected ? 'Switch account' : 'Connect Google'}
+          </button>
+        </div>
       </section>
 
       {/* 1b. Work Outlook / Microsoft 365 */}
@@ -476,75 +764,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
         )}
       </section>
 
-      {/* 1c. Default Mileage & Per-Diem Rates */}
-      <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
-        <div>
-          <h2 className="text-sm font-semibold text-white">Default Mileage &amp; Per-Diem Rates</h2>
-          <p className="text-xs text-slate-400">
-            Pre-filled automatically when logging Mileage or Per-Diem inside any project.
-          </p>
-        </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-400">
-              IRS / Mileage Rate ($/mile)
-            </label>
-            <input
-              type="number"
-              step="0.01"
-              min="0"
-              value={settings.defaultMileageRate ?? 0.7}
-              onChange={(e) =>
-                setSettings({
-                  ...settings,
-                  defaultMileageRate: Number.parseFloat(e.target.value) || 0,
-                })
-              }
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-400">
-              Daily Per-Diem Rate ($/day)
-            </label>
-            <input
-              type="number"
-              step="1"
-              min="0"
-              value={settings.defaultPerDiemRate ?? 79}
-              onChange={(e) =>
-                setSettings({
-                  ...settings,
-                  defaultPerDiemRate: Number.parseFloat(e.target.value) || 0,
-                })
-              }
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
-            />
-          </div>
-          <div className="flex items-end">
-            <button
-              type="button"
-              onClick={() =>
-                void persist({
-                  defaultMileageRate: settings.defaultMileageRate ?? 0.7,
-                  defaultPerDiemRate: settings.defaultPerDiemRate ?? 79,
-                })
-              }
-              className="w-full rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-500"
-            >
-              Save Rates
-            </button>
-          </div>
-        </div>
-      </section>
-
       {/* 2. Gemini Hybrid AI Parser */}
       <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
         <div className="flex items-center gap-2.5">
           <KeyRound className="h-5 w-5 text-amber-400" />
           <div>
             <h2 className="text-sm font-semibold text-white">
-              Hybrid AI Parser (Gemini Flash — Emails, Receipt Photos & Voice)
+              Hybrid AI Parser (Gemini Flash: emails, receipt photos, and voice)
             </h2>
             <p className="text-xs text-slate-400">
               Deterministic Schema.org/regex parsers run free offline; Gemini handles messy cancellation emails, receipt OCR, and voice expense notes.
@@ -714,20 +940,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
         {transferMsg && <p className="text-xs text-sky-300">{transferMsg}</p>}
       </section>
 
-      {/* 4. Work Outlook (Planned Provider) */}
-      <section className="flex items-center justify-between rounded-2xl border border-slate-800 bg-slate-900/50 p-4">
-        <div className="flex items-center gap-3">
-          <Mail className="h-5 w-5 text-slate-500" />
-          <div>
-            <h2 className="text-sm font-semibold text-slate-200">Work Outlook (Microsoft Graph)</h2>
-            <p className="text-xs text-slate-400">
-              Email provider abstraction is ready — in the meantime, paste Outlook emails in the Sync tab.
-            </p>
+      <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+        {/* Optional Local Folder / Syncthing Adapter */}
+        {isFolderSyncSupported() ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800/80 bg-slate-950/40 p-3.5">
+            <div>
+              <p className="text-xs font-semibold text-slate-200">
+                Optional: Local Folder / Syncthing Sync
+              </p>
+              <p className="text-[11px] text-slate-400">
+                Uses the exact same conflict-safe folder structure for local backups or Syncthing.
+              </p>
+            </div>
+            <button
+              disabled={busy === 'folder'}
+              onClick={() => void handleFolderSync()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+            >
+              {busy === 'folder' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FolderSync className="h-3.5 w-3.5" />
+              )}
+              Sync Local Folder
+            </button>
           </div>
-        </div>
-        <span className="rounded-md bg-slate-800 px-2.5 py-1 text-[11px] text-slate-400">
-          Phase 2b Ready
-        </span>
+        ) : (
+          <p className="text-xs text-slate-400">Local folder sync is available in desktop Chrome and Edge.</p>
+        )}
       </section>
 
       {/* 4. Local Data Tools */}
@@ -766,7 +1006,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
           </button>
           <button
             onClick={async () => {
-              if (!window.confirm('Erase all local SiteTrac trips, expenses, and documents?')) return;
+              if (
+                window.confirm(
+                  'Back up first? Press OK to download a full backup before erasing, or Cancel to skip the backup.',
+                )
+              ) {
+                const ok = await handleBackup();
+                if (!ok) return;
+              }
+              if (!window.confirm('Erase all local SiteTrac projects, costs, and files on this device? This cannot be undone.'))
+                return;
               await db.transaction(
                 'rw',
                 [
@@ -776,6 +1025,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
                   db.documents,
                   db.documentBlobs,
                   db.processedEmails,
+                  db.matchFeedback,
                 ],
                 async () => {
                   await db.siteTrips.clear();
@@ -784,6 +1034,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
                   await db.documents.clear();
                   await db.documentBlobs.clear();
                   await db.processedEmails.clear();
+                  await db.matchFeedback.clear();
                 },
               );
               setMessage('Cleared local database.');
@@ -794,6 +1045,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
             Clear Local Data
           </button>
         </div>
+      </section>
+          </div>
+        )}
       </section>
     </div>
   );

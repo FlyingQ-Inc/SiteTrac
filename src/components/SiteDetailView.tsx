@@ -35,8 +35,10 @@ import {
   detectDocumentKind,
   getSettings,
   nowIso,
+  restoreExpenseDb,
   saveDocumentWithBlob,
   softDeleteSiteTrip,
+  updateDocumentMetadataDb,
 } from '../db/database';
 import { GmailProvider } from '../services/email/emailProvider';
 import { exportJobExpensesToXlsxBlob, triggerBlobDownload } from '../services/excel/expenseExport';
@@ -68,6 +70,7 @@ import {
   signedExpenseAmount,
   type Booking,
   type DocumentBlob,
+  type DocumentKind,
   type DocumentRecord,
   type Expense,
   type ProjectChecklistItem,
@@ -76,6 +79,8 @@ import {
 import { BookingModal } from './BookingModal';
 import { CardCsvMatcherModal } from './CardCsvMatcherModal';
 import { ExpenseCapturePanel } from './ExpenseCapturePanel';
+import { ExpenseDetailSheet } from './ExpenseDetailSheet';
+import { ExportReviewSheet } from './ExportReviewSheet';
 import { ExpenseReviewCard } from './ExpenseReviewCard';
 import { ImagePreviewModal } from './ImagePreviewModal';
 import { SiteModal } from './SiteModal';
@@ -174,6 +179,18 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   const [expandedRevId, setExpandedRevId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showExportReview, setShowExportReview] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [undoDelete, setUndoDelete] = useState<{ id: string; vendor: string } | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const exportButtonRef = useRef<HTMLButtonElement | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const [editingDoc, setEditingDoc] = useState<DocumentRecord | null>(null);
+  const [docDraft, setDocDraft] = useState<{ filename: string; kind: DocumentKind; notes: string }>({
+    filename: '',
+    kind: 'other',
+    notes: '',
+  });
   const [notesDraft, setNotesDraft] = useState(siteTrip.notes);
   const [notesSavedAt, setNotesSavedAt] = useState<string | null>(null);
   const [previewSheet, setPreviewSheet] = useState<{
@@ -250,6 +267,59 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   );
 
   const docMap = useMemo(() => new Map(documents.map((d) => [d.id, d])), [documents]);
+
+  const allSites =
+    useLiveQuery(() => db.siteTrips.toArray().then((arr) => arr.filter((s) => !s.deletedAt)), []) ?? [];
+
+  const showUndoDelete = (id: string, vendor: string) => {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoDelete({ id, vendor });
+    undoTimerRef.current = setTimeout(() => setUndoDelete(null), 5000);
+  };
+  React.useEffect(
+    () => () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    },
+    [],
+  );
+  const handleUndoDelete = async () => {
+    if (!undoDelete) return;
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    const restored = await restoreExpenseDb(undoDelete.id);
+    setUndoDelete(null);
+    notify(restored ? `Restored ${undoDelete.vendor}.` : 'Could not restore that cost.');
+  };
+
+  // Export menu: Escape closes and returns focus to the button; focus moves into the menu on open
+  React.useEffect(() => {
+    if (!showExportMenu) return;
+    exportMenuRef.current?.querySelector<HTMLElement>('button')?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowExportMenu(false);
+        exportButtonRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showExportMenu]);
+
+  const openDocEditor = (doc: DocumentRecord) => {
+    setDocDraft({ filename: doc.filename, kind: doc.kind, notes: doc.notes ?? '' });
+    setEditingDoc(doc);
+  };
+  const saveDocEditor = async () => {
+    if (!editingDoc) return;
+    const filename = docDraft.filename.trim();
+    if (!filename) return;
+    await updateDocumentMetadataDb(editingDoc.id, {
+      filename,
+      kind: docDraft.kind,
+      notes: docDraft.notes.trim() || undefined,
+    });
+    setEditingDoc(null);
+    notify(`Saved ${filename}.`);
+  };
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -368,6 +438,10 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
         { source: 'manual', targetSiteTripId: siteTrip.id },
       );
       touched = res.booking;
+      if (touched && data.notes && touched.notes !== data.notes) {
+        await db.bookings.update(touched.id, { notes: data.notes, updatedAt: nowIso() });
+        touched = { ...touched, notes: data.notes };
+      }
       notify(res.summary);
     }
 
@@ -459,7 +533,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   const openDocument = async (doc: DocumentRecord, forceDownload = false) => {
     const blobRec = await db.documentBlobs.get(doc.sha256);
     if (!blobRec) {
-      notify('File binary not synced locally yet — run Google Drive sync.');
+      notify('This file is not on this device yet. Run Google Drive sync.');
       return;
     }
     if (forceDownload) {
@@ -622,9 +696,11 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
           <div className="no-print flex flex-wrap items-center gap-2">
             <div className="relative">
               <button
+                ref={exportButtonRef}
                 type="button"
                 disabled={exportingPdf}
                 onClick={() => setShowExportMenu((v) => !v)}
+                aria-haspopup="menu"
                 aria-expanded={showExportMenu}
                 aria-controls="export-options"
                 className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-sky-500 disabled:opacity-50"
@@ -648,13 +724,31 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
               {showExportMenu && (
                 <div
                   id="export-options"
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') setShowExportMenu(false);
-                  }}
+                  ref={exportMenuRef}
+                  role="menu"
                   className="fixed inset-x-4 bottom-24 z-30 sm:absolute sm:inset-x-auto sm:right-0 sm:bottom-auto sm:mt-2 sm:w-64 overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl"
                 >
                   <button
                     type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      setShowExportReview(true);
+                    }}
+                    className="flex w-full items-start gap-2.5 bg-sky-600/10 px-3.5 py-3 text-left hover:bg-slate-800"
+                  >
+                    <CheckSquare className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+                    <span>
+                      <span className="block text-sm font-semibold text-white">Review &amp; export</span>
+                      <span className="block text-xs text-slate-400">Pick dates, check each cost, then export</span>
+                    </span>
+                  </button>
+                  <div className="border-t border-slate-800 px-3.5 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Quick export (everything)
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
                     onClick={() => {
                       setShowExportMenu(false);
                       void handleExportPdfPacket();
@@ -669,6 +763,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                   </button>
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       setShowExportMenu(false);
                       void handleExportExcel();
@@ -895,7 +990,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                             )}
 
                             <p className="mt-1.5 text-xs text-slate-400">
-                              {fmtDateTime(b.startAt)} — {fmtDateTime(b.endAt)}
+                              {fmtDateTime(b.startAt)} to {fmtDateTime(b.endAt)}
                             </p>
                           </div>
                         </div>
@@ -1032,7 +1127,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                               {b.vendor} ({b.confirmationCode})
                             </span>
                             <p className="text-xs text-slate-500">
-                              {fmtDateTime(b.startAt)} — {fmtDateTime(b.endAt)}
+                              {fmtDateTime(b.startAt)} to {fmtDateTime(b.endAt)}
                             </p>
                           </div>
                           <span className="rounded bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-300">
@@ -1102,7 +1197,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
             {reviewQueue.length > 0 && (
               <div className="space-y-2.5">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-300">
-                  Action Needed — Review Queue ({reviewQueue.length})
+                  Action needed: review queue ({reviewQueue.length})
                 </h3>
                 {reviewQueue.map((exp) => (
                   <ExpenseReviewCard key={exp.id} expense={exp} />
@@ -1114,6 +1209,8 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
             <ExpenseCapturePanel
               siteTripId={siteTrip.id}
               siteNames={allSiteNames}
+              sites={allSites}
+              explicitProjectId={siteTrip.id}
               projectStartDate={siteTrip.startDate}
               projectEndDate={siteTrip.endDate}
             />
@@ -1127,26 +1224,19 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={() => setShowCsvMatcher(true)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-200 hover:bg-slate-700"
                     title="Upload a credit card CSV statement to spot missing receipts"
                   >
                     <CreditCard className="h-3.5 w-3.5 text-sky-400" />
                     Match Card CSV
                   </button>
                   <button
-                    disabled={exportingPdf}
-                    onClick={() => void handleExportPdfPacket()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
-                  >
-                    <FileDown className="h-3.5 w-3.5" />
-                    PDF Packet
-                  </button>
-                  <button
-                    onClick={() => void handleExportExcel()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
+                    type="button"
+                    onClick={() => setShowExportReview(true)}
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-500"
                   >
                     <FileSpreadsheet className="h-3.5 w-3.5" />
-                    Excel (.xlsx)
+                    Review &amp; export
                   </button>
                 </div>
               </div>
@@ -1156,7 +1246,51 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                   No costs logged for this project yet.
                 </p>
               ) : (
-                <div className="overflow-x-auto">
+                <>
+                <ul className="divide-y divide-slate-800/70 sm:hidden" aria-label="Costs">
+                  {expenses.map((exp) => {
+                    const signed = signedExpenseAmount(exp);
+                    const isPersonal = exp.paymentSource === 'personal_reimbursable';
+                    return (
+                      <li key={exp.id}>
+                        <button
+                          type="button"
+                          onClick={() => setEditingExpense(exp)}
+                          className="flex min-h-16 w-full items-center gap-3 px-4 py-3 text-left active:bg-slate-800/60"
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center gap-1.5">
+                              <span className="truncate text-sm font-semibold text-slate-100">{exp.vendor}</span>
+                              {exp.receiptDocumentId && (
+                                <ImageIcon className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-label="Receipt attached" />
+                              )}
+                              {exp.reviewStatus === 'needs_review' && (
+                                <span className="shrink-0 rounded bg-amber-500/20 px-1.5 text-[10px] font-semibold text-amber-300">
+                                  Review
+                                </span>
+                              )}
+                            </span>
+                            <span className="mt-0.5 block truncate text-xs text-slate-400">
+                              {exp.date} · {EXPENSE_CATEGORY_LABELS[exp.category]} ·{' '}
+                              {isPersonal ? 'Personal' : exp.paymentSource === 'client_direct' ? 'Client' : 'Company'}
+                              {exp.billable ? ' · Billable' : ''}
+                              {exp.entryType !== 'charge' ? ` · ${ENTRY_TYPE_LABELS[exp.entryType]}` : ''}
+                            </span>
+                          </span>
+                          <span
+                            className={`shrink-0 font-mono text-sm font-semibold ${
+                              signed < 0 ? 'text-emerald-400' : 'text-slate-100'
+                            }`}
+                          >
+                            {fmtMoney(signed)}
+                          </span>
+                          <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="hidden overflow-x-auto sm:block">
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-slate-800 bg-slate-950/60 text-slate-400">
                       <tr>
@@ -1180,7 +1314,13 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                               {exp.date}
                             </td>
                             <td className="px-4 py-3">
-                              <div className="font-medium text-slate-100">{exp.vendor}</div>
+                              <button
+                                type="button"
+                                onClick={() => setEditingExpense(exp)}
+                                className="text-left font-medium text-slate-100 hover:text-sky-300 hover:underline"
+                              >
+                                {exp.vendor}
+                              </button>
                               {exp.notes && (
                                 <div className="max-w-xs truncate text-[11px] text-slate-500">
                                   {exp.notes}
@@ -1278,17 +1418,13 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                                   );
                                 })()}
                                 <button
-                                  onClick={async () => {
-                                    const ts = nowIso();
-                                    await db.expenses.update(exp.id, {
-                                      deletedAt: ts,
-                                      updatedAt: ts,
-                                    });
-                                  }}
-                                  className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
-                                  title="Delete expense"
+                                  type="button"
+                                  onClick={() => setEditingExpense(exp)}
+                                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                                  title="Edit, split, or delete this cost"
+                                  aria-label={`Edit ${exp.vendor}`}
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" />
+                                  <Edit3 className="h-3.5 w-3.5" />
                                 </button>
                               </div>
                             </td>
@@ -1298,6 +1434,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </div>
           </div>
@@ -1392,6 +1529,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                             {(doc.sizeBytes / 1024).toFixed(1)} KB • Updated{' '}
                             {doc.updatedAt.slice(0, 16).replace('T', ' ')}
                           </p>
+                          {doc.notes && <p className="truncate text-xs text-slate-500">{doc.notes}</p>}
                         </button>
                       </div>
 
@@ -1429,10 +1567,21 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                           Update
                         </button>
                         <button
+                          type="button"
+                          onClick={() => openDocEditor(doc)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+                          title="Rename, change type, or add notes"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          <span className="hidden sm:inline">Details</span>
+                        </button>
+                        <button
                           onClick={async () => {
+                            if (!window.confirm(`Delete ${doc.filename}?`)) return;
                             const ts = nowIso();
                             await db.documents.update(doc.id, { deletedAt: ts, updatedAt: ts });
                           }}
+                          aria-label={`Delete ${doc.filename}`}
                           className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -1565,7 +1714,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-white">
-                  Project Notes — {siteTrip.siteName}
+                  Project notes: {siteTrip.siteName}
                 </h3>
                 <div className="flex items-center gap-3">
                   {notesSavedAt && (
@@ -1650,6 +1799,119 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
           onClose={() => setShowCsvMatcher(false)}
           onNotify={notify}
         />
+      )}
+
+      {showExportReview && (
+        <ExportReviewSheet
+          siteTrip={siteTrip}
+          sites={allSites}
+          onClose={() => setShowExportReview(false)}
+          onNotify={notify}
+          onExpenseDeleted={showUndoDelete}
+        />
+      )}
+
+      <ExpenseDetailSheet
+        expense={editingExpense}
+        sites={allSites}
+        onClose={() => setEditingExpense(null)}
+        onSaved={(updated) => {
+          notify(
+            updated.siteTripId !== siteTrip.id
+              ? `Moved ${updated.vendor} to another project.`
+              : `Saved ${updated.vendor}.`,
+          );
+        }}
+        onDeleted={showUndoDelete}
+      />
+
+      {editingDoc && (
+        <div
+          className="no-print fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label="File details"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setEditingDoc(null);
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingDoc(null);
+          }}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveDocEditor();
+            }}
+            className="w-full max-w-md space-y-3 rounded-t-3xl border-t border-slate-800 bg-slate-900 px-5 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-3xl sm:border"
+          >
+            <h2 className="text-lg font-bold text-white">File details</h2>
+            <label className="block text-xs font-medium text-slate-400">
+              Name
+              <input
+                autoFocus
+                value={docDraft.filename}
+                onChange={(e) => setDocDraft((d) => ({ ...d, filename: e.target.value }))}
+                className="mt-1 min-h-11 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-base text-white focus:border-sky-500 focus:outline-none"
+              />
+            </label>
+            <label className="block text-xs font-medium text-slate-400">
+              Type
+              <select
+                value={docDraft.kind}
+                onChange={(e) => setDocDraft((d) => ({ ...d, kind: e.target.value as DocumentKind }))}
+                className="mt-1 min-h-11 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-base text-white focus:border-sky-500 focus:outline-none"
+              >
+                <option value="receipt_image">Receipt photo</option>
+                <option value="confirmation_pdf">Confirmation / folio PDF</option>
+                <option value="boarding_pass">Boarding pass</option>
+                <option value="manuscript_xlsx">Spreadsheet</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+            <label className="block text-xs font-medium text-slate-400">
+              Notes
+              <textarea
+                value={docDraft.notes}
+                onChange={(e) => setDocDraft((d) => ({ ...d, notes: e.target.value }))}
+                rows={3}
+                className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-base text-white focus:border-sky-500 focus:outline-none"
+              />
+            </label>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingDoc(null)}
+                className="min-h-12 flex-1 rounded-xl border border-slate-700 text-sm font-semibold text-slate-200 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!docDraft.filename.trim()}
+                className="min-h-12 flex-1 rounded-xl bg-sky-600 text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                Save
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {undoDelete && (
+        <div
+          className="no-print fixed inset-x-4 bottom-24 z-[70] mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-slate-100 shadow-2xl lg:bottom-6"
+          role="status"
+        >
+          <span className="truncate">Deleted {undoDelete.vendor}</span>
+          <button
+            type="button"
+            onClick={() => void handleUndoDelete()}
+            className="min-h-10 shrink-0 rounded-lg px-3 font-semibold text-sky-300 hover:bg-slate-800"
+          >
+            Undo
+          </button>
+        </div>
       )}
     </div>
   );

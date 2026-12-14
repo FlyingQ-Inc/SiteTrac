@@ -22,6 +22,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { createId, db, moveExpensesToSiteDb, nowIso } from './db/database';
+import { AppSyncSheet } from './components/AppSyncSheet';
 import { CaptureSheet } from './components/CaptureSheet';
 import { EmailImportView } from './components/EmailImportView';
 import { FloatingVoiceButton } from './components/FloatingVoiceButton';
@@ -96,6 +97,7 @@ export const App: React.FC = () => {
   const [theme, setThemeState] = useState<ThemeMode>(getTheme());
   const [showPastSection, setShowPastSection] = useState(false);
   const [showCapture, setShowCapture] = useState(false);
+  const [showSyncSheet, setShowSyncSheet] = useState(false);
   const [voiceSignal, setVoiceSignal] = useState(0);
   // Destination picked in Capture for the next voice session (null = Unsorted, undefined = none)
   const [voiceProjectId, setVoiceProjectId] = useState<string | null | undefined>(undefined);
@@ -226,11 +228,15 @@ export const App: React.FC = () => {
     return upcoming.find((s) => isCurrentSiteTrip(s, today)) ?? upcoming[0];
   }, [visibleSites, today]);
   const heroIsCurrent = heroSite ? isCurrentSiteTrip(heroSite, today) : false;
+  const heroWithinDates = heroSite
+    ? heroSite.startDate <= today && heroSite.endDate >= today
+    : false;
   const otherUpcoming = useMemo(
     () => currentAndUpcoming.filter((s) => s.id !== heroSite?.id),
     [currentAndUpcoming, heroSite],
   );
   const changeReviewCount = Math.max(0, pendingReviews.length - unclassifiedReceipts.length);
+  const portfolioFinancials = useMemo(() => computeSiteFinancials(allExpenses), [allExpenses]);
 
   const handleRemoveDemoSites = async () => {
     const currentSelected = selectedSiteId ? siteMap.get(selectedSiteId) : undefined;
@@ -508,32 +514,55 @@ export const App: React.FC = () => {
               </span>
             )}
           </button>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => toggleTheme()}
-              className="rounded-lg border border-slate-800 bg-slate-950/60 p-1.5 text-slate-400 hover:text-white"
-              title={theme === 'dark' ? 'Switch to Soft Daylight mode' : 'Switch to Warm Dark mode'}
-              aria-label="Toggle color theme"
+              onClick={() => setShowSyncSheet(true)}
+              className={`inline-flex min-h-10 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+                syncState.phase === 'needs_reconnect' || syncState.phase === 'error'
+                  ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                  : syncState.cloudEmail || googleConnected
+                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                    : 'border-slate-800 bg-slate-950/70 text-slate-300'
+              }`}
+              aria-label="Sync status and backup"
             >
-              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              {isAutoSyncBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+              ) : !isOnline ? (
+                <WifiOff className="h-3.5 w-3.5 text-amber-300" />
+              ) : (
+                <Cloud
+                  className={`h-3.5 w-3.5 ${
+                    syncState.phase === 'needs_reconnect' || syncState.phase === 'error'
+                      ? 'text-amber-400'
+                      : syncState.cloudEmail || googleConnected
+                        ? 'text-emerald-400'
+                        : 'text-slate-400'
+                  }`}
+                />
+              )}
+              <span>
+                {!isOnline
+                  ? 'Offline'
+                  : isAutoSyncBusy
+                    ? 'Syncing...'
+                    : syncState.phase === 'needs_reconnect'
+                      ? 'Reconnect'
+                      : syncState.phase === 'error'
+                        ? 'Sync issue'
+                        : syncState.cloudEmail || googleConnected
+                          ? 'Synced'
+                          : 'Sign in'}
+              </span>
             </button>
-            {syncState.phase === 'needs_reconnect' && (
-              <button
-                onClick={() => void handleQuickSyncClick()}
-                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[11px] font-medium text-amber-200"
-              >
-                <Cloud className="h-3 w-3" />
-                Reconnect
-              </button>
-            )}
             <button
               type="button"
               onClick={() => setNav('settings')}
-              className={`rounded-lg border p-1.5 ${
+              className={`inline-flex min-h-10 min-w-10 items-center justify-center rounded-xl border ${
                 nav === 'settings' || nav === 'sync'
-                  ? 'border-sky-500/50 text-sky-300'
-                  : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:text-white'
+                  ? 'border-sky-500/50 bg-sky-500/10 text-sky-300'
+                  : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:text-white'
               }`}
               aria-label="Settings"
             >
@@ -556,22 +585,59 @@ export const App: React.FC = () => {
 
           {nav === 'sites' && !selectedSite && (
             <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-8">
-              {/* TODAY: the project you're on, front and center */}
-              {heroSite && (() => {
+              {/* Compact desktop portfolio summary bar */}
+              {visibleSites.length > 0 && !search.trim() && (
+                <div className="hidden items-center justify-between rounded-xl border border-slate-800/80 bg-slate-900/50 px-4 py-2.5 text-xs text-slate-400 lg:flex">
+                  <span>
+                    <strong className="text-white">{visibleSites.length}</strong> projects ({currentAndUpcoming.length} active &amp; planned)
+                  </span>
+                  <div className="flex items-center gap-4 font-mono">
+                    <span>
+                      Tracked:{' '}
+                      <strong className="text-emerald-400">
+                        ${portfolioFinancials.netJobTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </strong>
+                    </span>
+                    {portfolioFinancials.reimbursableTotal > 0 && (
+                      <span>
+                        Reimbursable:{' '}
+                        <strong className="text-amber-300">
+                          ${portfolioFinancials.reimbursableTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* TODAY: the project you're on, front and center (hidden while searching) */}
+              {heroSite && !search.trim() && (() => {
                 const fin = computeSiteFinancials(allExpenses.filter((e) => e.siteTripId === heroSite.id));
                 const legs = allBookings.filter(
                   (b) => b.siteTripId === heroSite.id && b.status !== 'cancelled',
                 ).length;
                 const docs = allDocuments.filter((d) => d.siteTripId === heroSite.id).length;
+                const budgetRemaining =
+                  heroSite.budget && heroSite.budget > 0 ? heroSite.budget - fin.netJobTotal : null;
                 return (
                   <section className="st-card rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-5">
                     <div
-                      className={`flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider ${
-                        heroIsCurrent ? 'text-emerald-400' : 'text-sky-400'
+                      className={`flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-wider ${
+                        heroWithinDates
+                          ? 'text-emerald-400'
+                          : heroIsCurrent
+                            ? 'text-sky-400'
+                            : 'text-sky-400'
                       }`}
                     >
-                      {heroIsCurrent && <span className="h-2 w-2 rounded-full bg-emerald-400" />}
-                      {heroIsCurrent ? 'On site now' : 'Next up'} · {siteTimingLabel(heroSite, today)}
+                      {heroWithinDates && <span className="h-2 w-2 rounded-full bg-emerald-400" />}
+                      {heroWithinDates ? 'On site now' : heroIsCurrent ? 'Active project' : 'Next up'} |{' '}
+                      {siteTimingLabel(heroSite, today)}
+                      {fin.pendingReviewCount > 0 && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
+                          {fin.pendingReviewCount} to review
+                        </span>
+                      )}
                       {isDemoSite(heroSite) && (
                         <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">Demo</span>
                       )}
@@ -591,8 +657,19 @@ export const App: React.FC = () => {
                       <div className="rounded-xl bg-slate-950/70 px-3 py-2.5">
                         <div className="text-[11px] text-slate-400">Spent</div>
                         <div className="font-mono text-base font-bold text-emerald-400">
-                          ${fin.netJobTotal.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                          ${fin.netJobTotal.toLocaleString(undefined, { maximumFractionDigits: 2 })}
                         </div>
+                        {budgetRemaining !== null && (
+                          <div
+                            className={`text-[10px] font-mono ${
+                              budgetRemaining < 0 ? 'text-rose-400' : 'text-slate-400'
+                            }`}
+                          >
+                            {budgetRemaining < 0
+                              ? `$${Math.abs(budgetRemaining).toFixed(0)} over`
+                              : `$${budgetRemaining.toFixed(0)} left`}
+                          </div>
+                        )}
                       </div>
                       <div className="rounded-xl bg-slate-950/70 px-3 py-2.5">
                         <div className="text-[11px] text-slate-400">Docs</div>
@@ -1029,6 +1106,7 @@ export const App: React.FC = () => {
                 setSelectedSiteId(siteId);
                 setNav('sites');
               }}
+              onOpenEmailImport={() => setNav('sync')}
             />
           )}
 
@@ -1067,7 +1145,9 @@ export const App: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              setSelectedSiteId(null);
+              if (nav === 'sites') {
+                setSelectedSiteId(null);
+              }
               setNav('sites');
             }}
             className={`flex min-h-14 flex-col items-center justify-center gap-1 text-[11px] font-medium ${
@@ -1126,7 +1206,13 @@ export const App: React.FC = () => {
       {showCapture && (
         <CaptureSheet
           sites={visibleSites}
-          defaultSiteId={(nav === 'sites' && selectedSite?.id) || heroSite?.id || null}
+          defaultSiteId={
+            nav === 'review'
+              ? null
+              : (nav === 'sites' && selectedSite?.id) ||
+                (heroIsCurrent && heroSite ? heroSite.id : null)
+          }
+          openProjectId={nav === 'sites' ? selectedSite?.id ?? null : null}
           allSiteNames={allSiteNames}
           onClose={() => setShowCapture(false)}
           onVoice={(siteId) => {
@@ -1142,6 +1228,21 @@ export const App: React.FC = () => {
           }}
         />
       )}
+
+      <AppSyncSheet
+        open={showSyncSheet}
+        onClose={() => setShowSyncSheet(false)}
+        syncState={syncState}
+        onSyncNow={() => void handleQuickSyncClick()}
+        onOpenEmailImport={() => {
+          setShowSyncSheet(false);
+          setNav('sync');
+        }}
+        onOpenSettings={() => {
+          setShowSyncSheet(false);
+          setNav('settings');
+        }}
+      />
 
       {/* Voice assistant (opened from Capture > Voice; no floating button) */}
       <FloatingVoiceButton

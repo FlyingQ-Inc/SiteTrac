@@ -1,4 +1,5 @@
 import {
+  localTodayYmd,
   ParsedBookingEventSchema,
   ParsedExpenseSchema,
   type AppSettings,
@@ -556,6 +557,9 @@ export async function parseReceiptImageWithGemini(
   "category": "airfare" | "lodging" | "rental_car" | "meals" | "fuel_parking" | "ground_transport" | "mileage" | "per_diem" | "supplies" | "other",
   "entryType": "charge" | "refund" | "travel_credit" | "change_fee" | "cancellation_fee",
   "siteHint": string (optional, only if location/text clearly matches one of: ${siteNames.slice(0, 30).join(', ') || 'none'}),
+  "jobCodeCandidates": string[] (optional, any job/project/PO/site reference codes printed on the receipt),
+  "vendorCity": string (optional, merchant city if printed),
+  "vendorState": string (optional, 2-letter US state code if printed),
   "notes": string (short description of stay, rental, or items, max 120 chars)
 }`;
 
@@ -606,7 +610,7 @@ export async function parseVoiceOrTextExpenseWithGemini(
   assertInteractiveAiQuota();
 
   const safeText = input.text?.slice(0, AI_LIMITS.maxExpenseTextChars);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localTodayYmd();
   const prompt = `Today's date is ${today}.
 Convert the expense note inside <UNTRUSTED_INPUT> (or audio) into ONLY valid JSON:
 {
@@ -618,6 +622,9 @@ Convert the expense note inside <UNTRUSTED_INPUT> (or audio) into ONLY valid JSO
   "category": "airfare" | "lodging" | "rental_car" | "meals" | "fuel_parking" | "ground_transport" | "mileage" | "per_diem" | "supplies" | "other",
   "entryType": "charge" | "refund" | "travel_credit" | "change_fee" | "cancellation_fee",
   "siteHint": string (optional; match closest from: ${siteNames.slice(0, 30).join(', ') || 'none'}),
+  "jobCodeCandidates": string[] (optional, any job/project/PO codes mentioned),
+  "vendorCity": string (optional, city if mentioned),
+  "vendorState": string (optional, 2-letter US state if mentioned),
   "notes": string (brief summary, max 120 chars)
 }
 ${safeText ? `\n<UNTRUSTED_INPUT>\n${safeText}\n</UNTRUSTED_INPUT>` : ''}`;
