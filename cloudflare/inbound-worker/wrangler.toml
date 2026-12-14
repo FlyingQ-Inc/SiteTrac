@@ -7,4 +7,4 @@ compatibility_date = "2026-12-01"
 
 [vars]
 SUPABASE_INBOUND_URL = "https://zmmhtuwoyeyhtocxqxvl.supabase.co/functions/v1/inbound-email"
-INBOUND_DOMAIN = "in.flyingqforge.com"
+INBOUND_DOMAIN = "flyingqmail.com"

@@ -352,7 +352,7 @@ export const ForwardingInboxCard: React.FC<ForwardingInboxCardProps> = ({ compac
       <section className={shell} aria-label="Forwarding Inbox">
         {header}
         <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-sm text-slate-300">
-          Forward travel confirmations &amp; receipts to your private @in.flyingqforge.com address and
+          Forward travel confirmations &amp; receipts to your private @flyingqmail.com address and
           SiteTrac parses them with AI automatically - no Google OAuth needed.{' '}
           {configured
             ? 'Sign in to SiteTrac Cloud above to activate your address.'

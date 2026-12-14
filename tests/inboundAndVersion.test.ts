@@ -43,7 +43,7 @@ describe('app versions', () => {
 
 describe('Gmail forwarding filter', () => {
   it('writes a Gmail filter with the supplied destination, receipt terms and vendor domains', () => {
-    const address = 'receipts+r_0123456789abcdef01234567@in.flyingqforge.com';
+    const address = 'receipts+r_0123456789abcdef01234567@flyingqmail.com';
     const xml = buildGmailFilterXml(address);
     expect(xml).toContain('<feed xmlns="http://www.w3.org/2005/Atom" xmlns:apps="http://schemas.google.com/apps/2006">');
     expect(xml).toContain('<category term="filter"/>');
