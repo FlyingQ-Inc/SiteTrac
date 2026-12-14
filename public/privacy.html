@@ -32,7 +32,7 @@
   <body>
     <main>
       <h1>SiteTrac Privacy Policy</h1>
-      <div class="meta">Effective Date: December 2, 2026 &middot; Publisher: FlyingQ Inc.</div>
+      <div class="meta">Effective Date: December 13, 2026 &middot; Publisher: FlyingQ Inc.</div>
 
       <div class="card">
         <strong>Short version:</strong> SiteTrac is a local-first project, receipt, and work-travel
@@ -61,6 +61,17 @@
           command). We do not permanently store raw voice audio clips on our servers.
         </li>
         <li>
+          <strong>Optional Zero-OAuth Email Forwarding (<code>in.flyingqforge.com</code>):</strong>
+          If you choose to forward travel confirmations or expense receipts to your personal
+          SiteTrac forwarding alias, Cloudflare Email Routing receives the message over TLS, extracts
+          plain text and allowlisted receipt attachments (PDF/image only, up to 8 MB), and forwards
+          them to our Supabase Edge Function for structured Gemini extraction. Raw email bodies and
+          HTML are discarded immediately after parsing; only the extracted expense/booking fields,
+          optional receipt attachment (stored privately under your account RLS), and minimal delivery
+          status metadata (sender domain and timestamp) are retained. Forward only travel and receipt
+          confirmations, never general corporate mail.
+        </li>
+        <li>
           <strong>Optional Email &amp; Calendar Integrations:</strong> If you choose to connect
           Google (Gmail, Google Drive, Google Calendar) or Microsoft 365 (Outlook), OAuth tokens
           are used exclusively to read travel/receipt emails you request to sync, update your
@@ -86,9 +97,9 @@
       <h2>4. Data Retention &amp; Account Deletion</h2>
       <p>
         Cloud data is retained only while your SiteTrac Cloud account remains active. You can
-        permanently delete your SiteTrac Cloud account and all associated cloud database records
-        and receipt files at any time directly inside the app under
-        <strong>Settings &amp; Auto-Sync &rarr; SiteTrac Cloud &rarr; Delete Cloud Account</strong>.
+        permanently delete your SiteTrac Cloud account and all associated cloud database records,
+        forwarding aliases, and receipt files at any time directly inside the app under
+        <strong>Settings &rarr; Account &amp; Sync &rarr; SiteTrac Cloud &rarr; Delete Cloud Account</strong>.
         Full instructions are also available at our
         <a href="./delete-account.html">Account Deletion page</a>.
       </p>

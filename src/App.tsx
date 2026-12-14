@@ -26,11 +26,13 @@ import { AppSyncSheet } from './components/AppSyncSheet';
 import { CaptureSheet } from './components/CaptureSheet';
 import { EmailImportView } from './components/EmailImportView';
 import { FloatingVoiceButton } from './components/FloatingVoiceButton';
+import { OnboardingModal } from './components/OnboardingModal';
 import { ReceiptsInboxView } from './components/ReceiptsInboxView';
 import { SettingsView } from './components/SettingsView';
 import { SiteDetailView, type DetailTab } from './components/SiteDetailView';
 import { SiteModal } from './components/SiteModal';
 import { SiteTracLogo } from './components/SiteTracLogo';
+import { UpdateBanner } from './components/UpdateBanner';
 import { getGoogleSessionInfo, subscribeGoogleAuth } from './services/google/googleAuth';
 import { completeMicrosoftRedirectIfPresent } from './services/microsoft/microsoftAuth';
 import { isDemoSite, loadSampleWorkTravelData, removeDemoSites } from './services/seedDemoData';
@@ -98,6 +100,8 @@ export const App: React.FC = () => {
   const [showPastSection, setShowPastSection] = useState(false);
   const [showCapture, setShowCapture] = useState(false);
   const [showSyncSheet, setShowSyncSheet] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const [onboardingChecked, setOnboardingChecked] = useState(false);
   const [voiceSignal, setVoiceSignal] = useState(0);
   // Destination picked in Capture for the next voice session (null = Unsorted, undefined = none)
   const [voiceProjectId, setVoiceProjectId] = useState<string | null | undefined>(undefined);
@@ -153,13 +157,30 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const sites =
-    useLiveQuery(async () => {
-      const arr = await db.siteTrips.toArray();
-      return arr
-        .filter((s) => !s.deletedAt)
-        .sort((a, b) => b.startDate.localeCompare(a.startDate));
-    }) ?? [];
+  const sitesQuery = useLiveQuery(async () => {
+    const arr = await db.siteTrips.toArray();
+    return arr
+      .filter((s) => !s.deletedAt)
+      .sort((a, b) => b.startDate.localeCompare(a.startDate));
+  });
+  const sites = sitesQuery ?? [];
+
+  // Show skippable onboarding once on first launch when user has no real projects yet
+  useEffect(() => {
+    if (onboardingChecked || sitesQuery === undefined) return;
+    setOnboardingChecked(true);
+    try {
+      const done = localStorage.getItem('sitetrac_onboarding_done');
+      const hasRealSites = sitesQuery.some(
+        (s) => !isDemoSite(s) && s.siteName !== 'Unassigned Travel Receipts',
+      );
+      if (!done && !hasRealSites) {
+        setShowOnboarding(true);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [onboardingChecked, sitesQuery]);
 
   const allExpenses =
     useLiveQuery(async () => {
@@ -496,6 +517,7 @@ export const App: React.FC = () => {
 
       {/* ==================== MAIN CONTENT ==================== */}
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <UpdateBanner />
         {/* Mobile top bar */}
         <header className="no-print flex items-center justify-between border-b border-slate-800 bg-slate-900/85 px-4 py-3 lg:hidden">
           <button
@@ -1113,6 +1135,7 @@ export const App: React.FC = () => {
           {/* SETTINGS VIEW */}
           {nav === 'settings' && (
             <SettingsView
+              onOpenOnboarding={() => setShowOnboarding(true)}
               topSlot={
               <button
                 type="button"
@@ -1241,6 +1264,20 @@ export const App: React.FC = () => {
         onOpenSettings={() => {
           setShowSyncSheet(false);
           setNav('settings');
+        }}
+      />
+
+      <OnboardingModal
+        open={showOnboarding}
+        onClose={() => setShowOnboarding(false)}
+        onOpenInbox={() => {
+          setShowOnboarding(false);
+          setNav('review');
+        }}
+        onOpenProject={(siteId) => {
+          setShowOnboarding(false);
+          setSelectedSiteId(siteId);
+          setNav('sites');
         }}
       />
 

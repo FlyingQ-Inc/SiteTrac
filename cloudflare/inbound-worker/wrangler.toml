@@ -1,0 +1,10 @@
+name = "sitetrac-inbound-email"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# Set the shared secret using: wrangler secret put INBOUND_WEBHOOK_SECRET
+# Deploy the Supabase webhook with --no-verify-jwt. It authenticates with the shared secret.
+
+[vars]
+SUPABASE_INBOUND_URL = "https://zmmhtuwoyeyhtocxqxvl.supabase.co/functions/v1/inbound-email"
+INBOUND_DOMAIN = "in.flyingqforge.com"

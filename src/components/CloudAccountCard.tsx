@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Cloud,
+  Eye,
+  EyeOff,
   Loader2,
   LogIn,
   LogOut,
@@ -28,12 +30,18 @@ import {
 } from '../services/supabase/supabaseClient';
 import { runSupabaseCloudSync } from '../services/supabase/supabaseSync';
 
-export const CloudAccountCard: React.FC = () => {
+export interface CloudAccountCardProps {
+  /** Tighter layout for embedding inside onboarding. Hides the delete account footer. */
+  compact?: boolean;
+}
+
+export const CloudAccountCard: React.FC<CloudAccountCardProps> = ({ compact = false }) => {
   const configured = isSupabaseConfigured();
   const [session, setSession] = useState<Session | null>(null);
   const [mode, setMode] = useState<'signin' | 'signup' | 'magic'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [autoSync, setAutoSync] = useState(true);
   const [lastSyncAt, setLastSyncAt] = useState<string | undefined>(undefined);
   const [quota, setQuota] = useState<AiQuotaInfo | null>(null);
@@ -112,6 +120,7 @@ export const CloudAccountCard: React.FC = () => {
         setStatusMsg(`Signed in as ${res.user?.email}. Syncing your projects…`);
       }
       setPassword('');
+      setShowPassword(false);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {
@@ -185,7 +194,9 @@ export const CloudAccountCard: React.FC = () => {
       : 0;
 
   return (
-    <section className="space-y-4 rounded-2xl border border-sky-500/30 bg-slate-900/80 p-5">
+    <section
+      className={`space-y-4 rounded-2xl border border-sky-500/30 bg-slate-900/80 ${compact ? 'p-4' : 'p-5'}`}
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
@@ -203,7 +214,7 @@ export const CloudAccountCard: React.FC = () => {
             </div>
             <p className="text-xs text-slate-400">
               {session?.user
-                ? `Signed in as ${session.user.email} — automatic multi-device sync, encrypted receipt vault, and server-guarded AI.`
+                ? `Signed in as ${session.user.email}. Automatic multi-device sync, encrypted receipt vault, and server-guarded AI.`
                 : 'Sign in once to sync projects, costs, and PDF receipts across your phone & desktop with zero API key setup.'}
             </p>
           </div>
@@ -297,6 +308,7 @@ export const CloudAccountCard: React.FC = () => {
           </div>
 
           {/* Account & Cloud Data Deletion (Google Play Store compliance) */}
+          {!compact && (
           <div className="border-t border-slate-800/80 pt-3">
             {!showDeleteConfirm ? (
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
@@ -371,6 +383,7 @@ export const CloudAccountCard: React.FC = () => {
               </div>
             )}
           </div>
+          )}
         </div>
       ) : (
         <div className="space-y-3">
@@ -387,6 +400,7 @@ export const CloudAccountCard: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setMode(id);
+                  setShowPassword(false);
                   setErrorMsg(null);
                   setStatusMsg(null);
                 }}
@@ -406,25 +420,48 @@ export const CloudAccountCard: React.FC = () => {
             <input
               required
               type="email"
+              inputMode="email"
+              autoComplete="email"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              aria-label="Email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@company.com"
-              className={`rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none ${
+              className={`min-h-11 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-base text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none sm:text-sm ${
                 mode === 'magic' ? 'sm:col-span-2' : ''
               }`}
             />
             {mode !== 'magic' && (
-              <input
-                required
-                type="password"
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Password (min 6 chars)"
-                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-              />
+              <div className="relative">
+                <input
+                  required
+                  type={showPassword ? 'text' : 'password'}
+                  minLength={6}
+                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  aria-label="Password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Password (min 6 chars)"
+                  className="min-h-11 w-full rounded-xl border border-slate-700 bg-slate-950 py-2 pl-3 pr-12 text-base text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none sm:text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                  title={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-r-xl text-slate-400 hover:text-slate-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
             )}
-            <div className="flex items-center justify-between sm:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-2">
               <span className="text-[11px] text-slate-500">
                 Local offline data merges automatically.{' '}
                 <a
@@ -448,7 +485,7 @@ export const CloudAccountCard: React.FC = () => {
               <button
                 type="submit"
                 disabled={busy !== null}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-base font-semibold text-white hover:bg-sky-500 disabled:opacity-50 sm:text-sm"
               >
                 {busy === 'auth' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {mode === 'magic'

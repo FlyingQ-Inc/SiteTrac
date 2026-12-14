@@ -29,6 +29,7 @@ export interface DbSiteTripRow {
   status: SiteTrip['status'];
   notes: string;
   checklist: ProjectChecklistItem[] | null;
+  last_exported_at?: string | null;
   is_demo: boolean;
   created_at: string;
   updated_at: string;
@@ -80,6 +81,12 @@ export interface DbExpenseRow {
   input_method: Expense['inputMethod'];
   review_status: Expense['reviewStatus'];
   review_reason: string | null;
+  review_kind?: Expense['reviewKind'] | null;
+  match_confidence?: number | null;
+  match_reasons?: string[] | null;
+  match_candidates?: Expense['matchCandidates'] | null;
+  assigned_by?: Expense['assignedBy'] | null;
+  submitted_at?: string | null;
   receipt_document_id: string | null;
   source_email_id: string | null;
   notes: string | null;
@@ -123,6 +130,7 @@ export function siteTripToRow(s: SiteTrip, userId: string): DbSiteTripRow {
     status: s.status,
     notes: s.notes ?? '',
     checklist: s.checklist ?? [],
+    last_exported_at: s.lastExportedAt ?? null,
     is_demo: Boolean(s.isDemo),
     created_at: s.createdAt,
     updated_at: s.updatedAt,
@@ -143,6 +151,7 @@ export function rowToSiteTrip(r: DbSiteTripRow): SiteTrip {
     status: r.status,
     notes: r.notes ?? '',
     checklist: Array.isArray(r.checklist) ? r.checklist : undefined,
+    lastExportedAt: r.last_exported_at ?? undefined,
     isDemo: r.is_demo || undefined,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -222,6 +231,12 @@ export function expenseToRow(e: Expense, userId: string): DbExpenseRow {
     input_method: e.inputMethod,
     review_status: e.reviewStatus,
     review_reason: e.reviewReason ?? null,
+    review_kind: e.reviewKind ?? null,
+    match_confidence: e.matchConfidence ?? null,
+    match_reasons: e.matchReasons ?? null,
+    match_candidates: e.matchCandidates ?? null,
+    assigned_by: e.assignedBy ?? null,
+    submitted_at: e.submittedAt ?? null,
     receipt_document_id: e.receiptDocumentId ?? null,
     source_email_id: e.sourceEmailId ?? null,
     notes: e.notes ?? null,
@@ -253,6 +268,12 @@ export function rowToExpense(r: DbExpenseRow): Expense {
     inputMethod: r.input_method,
     reviewStatus: r.review_status,
     reviewReason: r.review_reason ?? undefined,
+    reviewKind: r.review_kind ?? undefined,
+    matchConfidence: numOrUndef(r.match_confidence),
+    matchReasons: Array.isArray(r.match_reasons) ? r.match_reasons : undefined,
+    matchCandidates: Array.isArray(r.match_candidates) ? r.match_candidates : undefined,
+    assignedBy: r.assigned_by ?? undefined,
+    submittedAt: r.submitted_at ?? undefined,
     receiptDocumentId: r.receipt_document_id ?? undefined,
     sourceEmailId: r.source_email_id ?? undefined,
     notes: r.notes ?? undefined,

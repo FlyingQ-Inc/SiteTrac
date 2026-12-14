@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   Cloud,
@@ -49,14 +50,18 @@ import {
 import { GoogleDriveSyncAdapter } from '../services/sync/googleDriveSync';
 import { runBidirectionalSync } from '../services/sync/syncEngine';
 import type { AppSettings } from '../types/models';
+import { APP_VERSION } from '../services/version/versionCheck';
 import { CloudAccountCard } from './CloudAccountCard';
+import { ForwardingInboxCard } from './ForwardingInboxCard';
 
 interface SettingsViewProps {
   /** Rendered right under the page title (the Email import entry point). */
   topSlot?: React.ReactNode;
+  /** Opens the onboarding / setup guide (forwarding address, Gmail filter, sample data). */
+  onOpenOnboarding?: () => void;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboarding }) => {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [googleSession, setGoogleSession] = useState(getGoogleSessionInfo());
   const [msSession, setMsSession] = useState(getMicrosoftSessionInfo());
@@ -256,11 +261,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-4 sm:p-6">
-      <div>
-        <h1 className="text-xl font-bold text-white">Settings</h1>
-        <p className="mt-1 text-xs text-slate-400">
-          Everything works offline. Sign in or connect Google to sync between your phone and computer.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-white">Settings</h1>
+          <p className="mt-1 text-xs text-slate-400">
+            Everything works offline. Sign in or connect Google to sync between your phone and computer.
+          </p>
+          <p className="mt-1 font-mono text-[11px] text-slate-500" aria-label={`App version ${APP_VERSION}`}>
+            SiteTrac v{APP_VERSION}
+          </p>
+        </div>
+        {onOpenOnboarding && (
+          <button
+            type="button"
+            onClick={onOpenOnboarding}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3.5 py-2 text-sm font-semibold text-sky-200 hover:bg-sky-500/20"
+          >
+            <BookOpen className="h-4 w-4" />
+            Setup Guide &amp; Email Filters
+          </button>
+        )}
       </div>
 
       {message && (
@@ -281,6 +301,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot }) => {
       </div>
 
       <CloudAccountCard />
+
+      <ForwardingInboxCard />
 
       {/* 1. Google Account (Gmail + Calendar + Drive) */}
       <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
