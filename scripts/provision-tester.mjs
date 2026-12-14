@@ -252,6 +252,8 @@ async function main() {
   console.log('  Android beta: https://play.google.com/apps/testing/com.flyingq.sitetrac.app');
   console.log('  Web app:      https://flyingq-inc.github.io/SiteTrac/');
   console.log('  Security:     https://flyingqforge.com/sitetrac-security.html');
+  console.log('  Support:      support@flyingqforge.com (technical issues & cancellations)');
+  console.log('  Ideas & Beta: ideas@flyingqforge.com (beta requests & suggestions)');
 }
 
 main().catch((err) => {
