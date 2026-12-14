@@ -617,7 +617,18 @@ export const ForwardingInboxCard: React.FC<ForwardingInboxCardProps> = ({ compac
               </span>
               <ChevronDown className={`h-4 w-4 transition ${showSecurity ? 'rotate-180' : ''}`} />
             </button>
-            <p className="text-xs text-slate-500">{SECURITY_NOTE}</p>
+            <p className="text-xs text-slate-500">
+              {SECURITY_NOTE}{' '}
+              <a
+                href="https://flyingqforge.com/sitetrac-security.html"
+                target="_blank"
+                rel="noreferrer noopener"
+                className="inline-flex items-center gap-1 font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
+              >
+                Read how we protect your data
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </p>
             {showSecurity && (
               <div className="mt-3 space-y-2">
                 <label htmlFor="sitetrac-allowed-senders" className="block text-xs font-medium text-slate-400">

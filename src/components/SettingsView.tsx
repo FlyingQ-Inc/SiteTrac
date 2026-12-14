@@ -8,6 +8,7 @@ import {
   Copy,
   Database,
   Download,
+  ExternalLink,
   FolderSync,
   KeyRound,
   Loader2,
@@ -15,6 +16,7 @@ import {
   Mail,
   Moon,
   RefreshCw,
+  ShieldCheck,
   Smartphone,
   Sun,
   Trash2,
@@ -628,6 +630,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
               Save defaults
             </button>
           </div>
+        </div>
+      </section>
+
+      {/* Privacy & Security Statement */}
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-emerald-500/25 bg-slate-900/75 p-5">
+        <div className="flex items-start gap-2.5">
+          <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
+          <div>
+            <h2 className="text-sm font-semibold text-white">Privacy &amp; Security</h2>
+            <p className="text-xs text-slate-400">
+              See in plain English how SiteTrac keeps your data local-first, discards raw forwarded email bodies, and isolates optional cloud sync.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <a
+            href="https://flyingqforge.com/sitetrac-security.html"
+            target="_blank"
+            rel="noreferrer noopener"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 text-sm font-semibold text-emerald-200 hover:bg-emerald-500/20"
+          >
+            Security Statement
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+          <a
+            href="https://flyingqforge.com/sitetrac-security-details.html"
+            target="_blank"
+            rel="noreferrer noopener"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-slate-700 px-3.5 text-sm text-slate-200 hover:bg-slate-800"
+          >
+            Technical Details
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
         </div>
       </section>
 
