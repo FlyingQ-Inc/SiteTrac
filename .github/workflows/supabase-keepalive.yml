@@ -1,0 +1,38 @@
+name: Supabase Free-Tier Keepalive
+
+on:
+  schedule:
+    # Every 3 days at 14:00 UTC (07:00 MST) to prevent Supabase 7-day inactivity auto-pause
+    - cron: '0 14 */3 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping SiteTrac Supabase (app_releases)
+        env:
+          SUPABASE_URL: ${{ secrets.SITETRAC_SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SITETRAC_SUPABASE_KEY }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o /tmp/sitetrac.json -w "%{http_code}" \
+            "${SUPABASE_URL}/rest/v1/app_releases?select=platform,latest_version&limit=1" \
+            -H "apikey: ${SUPABASE_KEY}")
+          echo "SiteTrac Supabase HTTP=${code}"
+          test "${code}" -eq 200
+
+      - name: Ping Ghost Route Supabase (profiles)
+        env:
+          SUPABASE_URL: ${{ secrets.GHOSTROUTE_SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.GHOSTROUTE_SUPABASE_KEY }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o /tmp/ghostroute.json -w "%{http_code}" \
+            "${SUPABASE_URL}/rest/v1/profiles?select=id&limit=1" \
+            -H "apikey: ${SUPABASE_KEY}")
+          echo "Ghost Route Supabase HTTP=${code}"
+          test "${code}" -eq 200
