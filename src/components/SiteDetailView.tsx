@@ -41,7 +41,7 @@ import {
   updateDocumentMetadataDb,
 } from '../db/database';
 import { GmailProvider } from '../services/email/emailProvider';
-import { exportJobExpensesToXlsxBlob, triggerBlobDownload } from '../services/excel/expenseExport';
+import { triggerBlobDownload } from '../services/excel/expenseExport';
 import {
   buildSiteTripIcs,
   syncBookingToGoogleCalendar,
@@ -51,10 +51,6 @@ import { getGoogleSessionInfo } from '../services/google/googleAuth';
 import type { RawEmailAttachment } from '../services/parsers/deterministicParser';
 import { parseReceiptImageWithGemini } from '../services/parsers/geminiParser';
 import { hasActiveCloudAiSession } from '../services/supabase/supabaseClient';
-import {
-  buildExpensePacketFilename,
-  exportExpensePacketPdfBlob,
-} from '../services/pdf/expensePacketPdf';
 import {
   cancelBookingManually,
   convertBookingToExpense,
@@ -69,7 +65,6 @@ import {
   EXPENSE_CATEGORY_LABELS,
   signedExpenseAmount,
   type Booking,
-  type DocumentBlob,
   type DocumentKind,
   type DocumentRecord,
   type Expense,
@@ -78,7 +73,6 @@ import {
 } from '../types/models';
 import { BookingModal } from './BookingModal';
 import { CardCsvMatcherModal } from './CardCsvMatcherModal';
-import { ExpenseCapturePanel } from './ExpenseCapturePanel';
 import { ExpenseDetailSheet } from './ExpenseDetailSheet';
 import { ExportReviewSheet } from './ExportReviewSheet';
 import { ExpenseReviewCard } from './ExpenseReviewCard';
@@ -134,6 +128,8 @@ interface SiteDetailViewProps {
   requestedTab?: { tab: DetailTab; seq: number };
   onBack?: () => void;
   onDeleted: () => void;
+  /** Open the main Capture flow, filed to this project. */
+  onCapture?: () => void;
 }
 
 export type DetailTab = 'itinerary' | 'expenses' | 'documents' | 'notes';
@@ -164,6 +160,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   requestedTab,
   onBack,
   onDeleted,
+  onCapture,
 }) => {
   const [tab, setTab] = useState<DetailTab>(requestedTab?.tab ?? 'expenses');
 
@@ -178,13 +175,10 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   const [showHistory, setShowHistory] = useState(false);
   const [expandedRevId, setExpandedRevId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [showExportMenu, setShowExportMenu] = useState(false);
   const [showExportReview, setShowExportReview] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [undoDelete, setUndoDelete] = useState<{ id: string; vendor: string } | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const exportButtonRef = useRef<HTMLButtonElement | null>(null);
-  const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const [editingDoc, setEditingDoc] = useState<DocumentRecord | null>(null);
   const [docDraft, setDocDraft] = useState<{ filename: string; kind: DocumentKind; notes: string }>({
     filename: '',
@@ -201,7 +195,9 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
   const [replacingDocId, setReplacingDocId] = useState<string | undefined>(undefined);
   const [convertingBookingId, setConvertingBookingId] = useState<string | null>(null);
   const [pendingPdfBooking, setPendingPdfBooking] = useState<Booking | null>(null);
-  const [exportingPdf, setExportingPdf] = useState(false);
+  const [cancelingBookingId, setCancelingBookingId] = useState<string | null>(null);
+  const [cancelReason, setCancelReason] = useState('Plan changed or cancelled');
+  const [cancelBusy, setCancelBusy] = useState(false);
   const [showCsvMatcher, setShowCsvMatcher] = useState(false);
   const [newTaskText, setNewTaskText] = useState('');
   const docInputRef = useRef<HTMLInputElement | null>(null);
@@ -290,19 +286,6 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
     notify(restored ? `Restored ${undoDelete.vendor}.` : 'Could not restore that cost.');
   };
 
-  // Export menu: Escape closes and returns focus to the button; focus moves into the menu on open
-  React.useEffect(() => {
-    if (!showExportMenu) return;
-    exportMenuRef.current?.querySelector<HTMLElement>('button')?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setShowExportMenu(false);
-        exportButtonRef.current?.focus();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [showExportMenu]);
 
   const openDocEditor = (doc: DocumentRecord) => {
     setDocDraft({ filename: doc.filename, kind: doc.kind, notes: doc.notes ?? '' });
@@ -455,14 +438,18 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
     setEditingBooking(undefined);
   };
 
-  const handleCancelBooking = async (booking: Booking) => {
-    const reason = window.prompt(
-      `Cancel ${booking.vendor} (${booking.confirmationCode})?\nOptional reason (this removes it from active itinerary, updates calendar, and flags expense review):`,
-      'Plan changed / cancelled',
-    );
-    if (reason === null) return;
-
-    const res = await cancelBookingManually(booking, { reason });
+  const handleCancelBooking = async (booking: Booking, reason: string) => {
+    setCancelBusy(true);
+    let res: Awaited<ReturnType<typeof cancelBookingManually>>;
+    try {
+      res = await cancelBookingManually(booking, { reason: reason.trim() || 'Cancelled' });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not cancel this booking.');
+      return;
+    } finally {
+      setCancelBusy(false);
+    }
+    setCancelingBookingId(null);
     const settings = await getSettings();
     if (res.booking && settings.autoSyncCalendar) {
       try {
@@ -478,21 +465,6 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
     );
   };
 
-  const handleExportExcel = async () => {
-    try {
-      const blob = await exportJobExpensesToXlsxBlob({
-        siteTrip,
-        bookings,
-        expenses,
-        documents,
-      });
-      const safeName = siteTrip.siteName.replace(/[^A-Za-z0-9_-]+/g, '_');
-      await triggerBlobDownload(blob, `${safeName}_Expenses_${siteTrip.startDate}.xlsx`);
-      notify('Exported formatted job expense Excel (.xlsx).');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Excel export failed');
-    }
-  };
 
   const handleExportIcs = async () => {
     try {
@@ -626,30 +598,6 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
     notify('Added standard project closeout checklist.');
   };
 
-  const handleExportPdfPacket = async () => {
-    setExportingPdf(true);
-    try {
-      const blobsBySha = new Map<string, DocumentBlob>();
-      for (const doc of documents) {
-        const rec = await db.documentBlobs.get(doc.sha256);
-        if (rec) blobsBySha.set(doc.sha256, rec);
-      }
-      const { blob, attachedCount, pageCount } = await exportExpensePacketPdfBlob({
-        siteTrip,
-        expenses,
-        documents,
-        blobsBySha,
-      });
-      await triggerBlobDownload(blob, buildExpensePacketFilename(siteTrip));
-      notify(
-        `Exported Expense Packet PDF (${pageCount} pages, ${attachedCount} attached receipt/folio file(s)).`,
-      );
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'PDF packet export failed');
-    } finally {
-      setExportingPdf(false);
-    }
-  };
 
   const cyclePaymentSource = async (exp: Expense) => {
     const next =
@@ -705,91 +653,14 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
           </div>
 
           <div className="no-print flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <button
-                ref={exportButtonRef}
-                type="button"
-                disabled={exportingPdf}
-                onClick={() => setShowExportMenu((v) => !v)}
-                aria-haspopup="menu"
-                aria-expanded={showExportMenu}
-                aria-controls="export-options"
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-sky-500 disabled:opacity-50"
-              >
-                {exportingPdf ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <FileDown className="h-3.5 w-3.5" />
-                )}
-                Export
-              </button>
-              {showExportMenu && (
-                <button
-                  type="button"
-                  aria-label="Close export menu"
-                  tabIndex={-1}
-                  className="fixed inset-0 z-20 cursor-default"
-                  onClick={() => setShowExportMenu(false)}
-                />
-              )}
-              {showExportMenu && (
-                <div
-                  id="export-options"
-                  ref={exportMenuRef}
-                  role="menu"
-                  className="fixed inset-x-4 bottom-24 z-30 sm:absolute sm:inset-x-auto sm:right-0 sm:bottom-auto sm:mt-2 sm:w-64 overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setShowExportMenu(false);
-                      setShowExportReview(true);
-                    }}
-                    className="flex w-full items-start gap-2.5 bg-sky-600/10 px-3.5 py-3 text-left hover:bg-slate-800"
-                  >
-                    <CheckSquare className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
-                    <span>
-                      <span className="block text-sm font-semibold text-white">Review &amp; export</span>
-                      <span className="block text-xs text-slate-400">Pick dates, check each cost, then export</span>
-                    </span>
-                  </button>
-                  <div className="border-t border-slate-800 px-3.5 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                    Quick export (everything)
-                  </div>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setShowExportMenu(false);
-                      void handleExportPdfPacket();
-                    }}
-                    className="flex w-full items-start gap-2.5 px-3.5 py-3 text-left hover:bg-slate-800"
-                  >
-                    <FileDown className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
-                    <span>
-                      <span className="block text-sm font-semibold text-white">PDF expense packet</span>
-                      <span className="block text-xs text-slate-400">Summary plus every receipt and hotel bill</span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setShowExportMenu(false);
-                      void handleExportExcel();
-                    }}
-                    className="flex w-full items-start gap-2.5 border-t border-slate-800 px-3.5 py-3 text-left hover:bg-slate-800"
-                  >
-                    <FileSpreadsheet className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                    <span>
-                      <span className="block text-sm font-semibold text-white">Excel expense report</span>
-                      <span className="block text-xs text-slate-400">Formatted .xlsx for your boss or accounting</span>
-                    </span>
-                  </button>
-                </div>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowExportReview(true)}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-sky-500"
+            >
+              <FileDown className="h-3.5 w-3.5" />
+              Export Report
+            </button>
             <button
               onClick={() => setShowEditSite(true)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white"
@@ -1012,7 +883,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                               void navigator.clipboard?.writeText(b.confirmationCode);
                               notify(`Copied confirmation # ${b.confirmationCode}`);
                             }}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 font-mono text-xs font-semibold text-sky-300 hover:border-sky-500"
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 font-mono text-xs font-semibold text-sky-300 hover:border-sky-500"
                             title="Copy confirmation code"
                           >
                             {b.confirmationCode}
@@ -1028,7 +899,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                             <button
                               disabled={convertingBookingId === b.id}
                               onClick={() => void handleConvertBookingToCost(b)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                              className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
                               title="Is this actually a receipt/folio? Automatically fetches its Gmail PDF (if linked), parses the total, logs it in Costs, and removes it from Itinerary"
                             >
                               {convertingBookingId === b.id ? (
@@ -1044,7 +915,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                                 setPendingPdfBooking(b);
                                 bookingPdfInputRef.current?.click();
                               }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-xs text-sky-300 hover:bg-sky-500/20 disabled:opacity-50"
+                              className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 text-xs text-sky-300 hover:bg-sky-500/20 disabled:opacity-50"
                               title="Attach a local PDF folio/receipt and move this item to Costs"
                             >
                               <FileText className="h-3.5 w-3.5" />
@@ -1055,13 +926,18 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                                 setEditingBooking(b);
                                 setShowBookingModal(true);
                               }}
-                              className="rounded-lg border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800"
+                              className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-700 px-3 text-xs text-slate-300 hover:bg-slate-800"
                             >
                               Edit
                             </button>
                             <button
-                              onClick={() => void handleCancelBooking(b)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-xs text-rose-300 hover:bg-rose-500/20"
+                              type="button"
+                              onClick={() => {
+                                setCancelReason('Plan changed or cancelled');
+                                setCancelingBookingId(cancelingBookingId === b.id ? null : b.id);
+                              }}
+                              aria-expanded={cancelingBookingId === b.id}
+                              className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 text-xs text-rose-300 hover:bg-rose-500/20"
                               title="Mark cancelled, remove from calendar, and flag expense reconciliation"
                             >
                               <XCircle className="h-3.5 w-3.5" />
@@ -1070,6 +946,45 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                           </div>
                         </div>
                       </div>
+
+                      {cancelingBookingId === b.id && (
+                        <div className="mt-3 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3">
+                          <p className="text-sm font-semibold text-rose-200">
+                            Cancel {b.vendor} ({b.confirmationCode})?
+                          </p>
+                          <p className="mt-0.5 text-xs text-slate-300">
+                            This moves it to history, updates your calendar, and flags any linked costs for review.
+                          </p>
+                          <label className="mt-2 block text-xs font-medium text-slate-400">
+                            Reason (optional)
+                            <input
+                              value={cancelReason}
+                              onChange={(e) => setCancelReason(e.target.value)}
+                              maxLength={200}
+                              className="mt-1 min-h-11 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm text-white focus:border-rose-400 focus:outline-none"
+                            />
+                          </label>
+                          <div className="mt-2.5 flex flex-wrap justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={cancelBusy}
+                              onClick={() => setCancelingBookingId(null)}
+                              className="min-h-[44px] rounded-xl border border-slate-700 px-4 text-sm font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                            >
+                              Keep booking
+                            </button>
+                            <button
+                              type="button"
+                              disabled={cancelBusy}
+                              onClick={() => void handleCancelBooking(b, cancelReason)}
+                              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-rose-600 px-4 text-sm font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                            >
+                              {cancelBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <XCircle className="h-4 w-4" />}
+                              Cancel booking
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       {b.revisions.length > 1 && (
                         <div className="mt-3 border-t border-slate-800/80 pt-2">
@@ -1211,20 +1126,29 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                   Action needed: review queue ({reviewQueue.length})
                 </h3>
                 {reviewQueue.map((exp) => (
-                  <ExpenseReviewCard key={exp.id} expense={exp} />
+                  <ExpenseReviewCard
+                    key={exp.id}
+                    expense={exp}
+                    siteName={siteTrip.siteName}
+                    sites={allSites}
+                    onEdit={(e) => setEditingExpense(e)}
+                    onDismissed={(id, vendor) => showUndoDelete(id, vendor)}
+                  />
                 ))}
               </div>
             )}
 
-            {/* Multi-modal capture panel (Text, Photo/PDF, Voice, Mileage, Per-Diem, Keep) */}
-            <ExpenseCapturePanel
-              siteTripId={siteTrip.id}
-              siteNames={allSiteNames}
-              sites={allSites}
-              explicitProjectId={siteTrip.id}
-              projectStartDate={siteTrip.startDate}
-              projectEndDate={siteTrip.endDate}
-            />
+            {/* One capture flow: opens the main Capture sheet filed to this project */}
+            {onCapture && (
+              <button
+                type="button"
+                onClick={onCapture}
+                className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-sky-500/45 bg-sky-500/5 text-sm font-semibold text-sky-300 hover:bg-sky-500/10"
+              >
+                <Plus className="h-4 w-4" />
+                Add Cost / Receipt
+              </button>
+            )}
 
             {/* Expense ledger table */}
             <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/70">
@@ -1235,7 +1159,7 @@ export const SiteDetailView: React.FC<SiteDetailViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={() => setShowCsvMatcher(true)}
-                    className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                    className="hidden min-h-10 lg:inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-200 hover:bg-slate-700"
                     title="Upload a credit card CSV statement to spot missing receipts"
                   >
                     <CreditCard className="h-3.5 w-3.5 text-sky-400" />

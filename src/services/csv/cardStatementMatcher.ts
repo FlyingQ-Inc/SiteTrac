@@ -286,13 +286,17 @@ export function matchStatementToProject(
     const inProjectWindow = !Number.isNaN(tMs) && tMs >= startMs && tMs <= endMs;
 
     // 1. Try exact amount match (±$0.05) within ±5 days (handles card posting delay)
+    // Always enforce charge-vs-credit parity, and require vendor overlap unless same/next day.
     let bestExact: { exp: Expense; score: number } | null = null;
     for (const exp of activeExpenses) {
       if (usedExpenseIds.has(exp.id)) continue;
+      const expIsCredit = exp.entryType === 'refund' || exp.entryType === 'travel_credit';
+      if (expIsCredit !== row.isCredit) continue;
       if (Math.abs(exp.amount - row.amount) > 0.05) continue;
       const d = daysApart(exp.date, row.date);
       if (d > 5) continue;
       const vScore = vendorScore(exp.vendor, row.vendor);
+      if (vScore === 0 && d > 1) continue;
       const score = vScore * 10 - d;
       if (!bestExact || score > bestExact.score) {
         bestExact = { exp, score };
@@ -314,6 +318,8 @@ export function matchStatementToProject(
     let bestNear: { exp: Expense; score: number } | null = null;
     for (const exp of activeExpenses) {
       if (usedExpenseIds.has(exp.id)) continue;
+      const expIsCredit = exp.entryType === 'refund' || exp.entryType === 'travel_credit';
+      if (expIsCredit !== row.isCredit) continue;
       const d = daysApart(exp.date, row.date);
       if (d > 4) continue;
       const vScore = vendorScore(exp.vendor, row.vendor);

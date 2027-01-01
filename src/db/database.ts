@@ -76,6 +76,20 @@ export class SiteTracDB extends Dexie {
       fiberTestEntries: 'id, customerId, testSiteId, fiberNumber, testedAt, updatedAt, deletedAt',
       matchFeedback: 'id, vendorKey, siteTripId, lastAt',
     });
+    // Drop legacy unused fiber-testing tables cleanly without touching active SiteTrac data.
+    this.version(4).stores({
+      siteTrips: 'id, siteName, status, startDate, updatedAt, deletedAt',
+      bookings: 'id, siteTripId, type, status, confirmationCode, startAt, updatedAt, deletedAt',
+      expenses: 'id, siteTripId, bookingId, date, category, reviewStatus, updatedAt, deletedAt',
+      documents: 'id, siteTripId, kind, sha256, updatedAt, deletedAt',
+      documentBlobs: 'sha256',
+      processedEmails: 'emailId, provider, processedAt',
+      settings: 'id',
+      testCustomers: null,
+      testSites: null,
+      fiberTestEntries: null,
+      matchFeedback: 'id, vendorKey, siteTripId, lastAt',
+    });
   }
 }
 
@@ -131,6 +145,47 @@ export async function saveSettings(
   return merged;
 }
 
+async function compressReceiptImageForStorage(
+  file: File | Blob,
+  mimeType: string,
+): Promise<{ blob: Blob; mimeType: string }> {
+  if (
+    !mimeType.startsWith('image/') ||
+    mimeType === 'image/svg+xml' ||
+    file.size <= 400_000 ||
+    typeof document === 'undefined' ||
+    typeof createImageBitmap !== 'function'
+  ) {
+    return { blob: file, mimeType };
+  }
+  try {
+    const bitmap = await createImageBitmap(file);
+    try {
+      const maxEdge = 1600;
+      const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return { blob: file, mimeType };
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      const compressed = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, 'image/jpeg', 0.82),
+      );
+      if (compressed && compressed.size > 0 && compressed.size < file.size) {
+        return { blob: compressed, mimeType: 'image/jpeg' };
+      }
+    } finally {
+      bitmap.close();
+    }
+  } catch {
+    // Non-browser or unsupported image format (e.g. HEIC): keep original blob safely.
+  }
+  return { blob: file, mimeType };
+}
+
 export async function saveDocumentWithBlob(
   params: {
     siteTripId: string;
@@ -142,14 +197,20 @@ export async function saveDocumentWithBlob(
   },
   database: SiteTracDB = db,
 ): Promise<DocumentRecord> {
-  const sha256 = await sha256Blob(params.file);
-  const mimeType = params.file.type || inferMimeType(params.filename);
+  const initialMime = params.file.type || inferMimeType(params.filename);
+  const prepared =
+    params.kind === 'receipt_image'
+      ? await compressReceiptImageForStorage(params.file, initialMime)
+      : { blob: params.file, mimeType: initialMime };
+  const blobToStore = prepared.blob;
+  const mimeType = prepared.mimeType;
+  const sha256 = await sha256Blob(blobToStore);
   const ts = nowIso();
 
   await database.documentBlobs.put({
     sha256,
     mimeType,
-    blob: params.file,
+    blob: blobToStore,
   });
 
   if (params.replaceDocumentId) {
@@ -161,7 +222,7 @@ export async function saveDocumentWithBlob(
         filename: params.filename,
         mimeType,
         sha256,
-        sizeBytes: params.file.size,
+        sizeBytes: blobToStore.size,
         notes: params.notes ?? existing.notes,
         updatedAt: ts,
       };
@@ -177,7 +238,7 @@ export async function saveDocumentWithBlob(
     filename: params.filename,
     mimeType,
     sha256,
-    sizeBytes: params.file.size,
+    sizeBytes: blobToStore.size,
     notes: params.notes,
     createdAt: ts,
     updatedAt: ts,

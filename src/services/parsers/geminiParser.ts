@@ -515,7 +515,11 @@ ${email.textBody.slice(0, AI_LIMITS.maxEmailBodyChars)}
       }),
     settings,
   );
-  const parsed = ParsedBookingEventSchema.parse(stripNulls(json));
+  const cleanedEmail = stripNulls(json) as Record<string, unknown>;
+  if (cleanedEmail && typeof cleanedEmail === 'object' && cleanedEmail.expense && typeof cleanedEmail.expense === 'object') {
+    cleanedEmail.expense = normalizeExpensePayload(cleanedEmail.expense);
+  }
+  const parsed = ParsedBookingEventSchema.parse(cleanedEmail);
   return {
     ...parsed,
     vendor: clampText(parsed.vendor, 80),
@@ -652,7 +656,7 @@ ${safeText ? `\n<UNTRUSTED_INPUT>\n${safeText}\n</UNTRUSTED_INPUT>` : ''}`;
       }),
     settings,
   );
-  const parsed = ParsedExpenseSchema.parse(stripNulls(json));
+  const parsed = ParsedExpenseSchema.parse(normalizeExpensePayload(json));
   return {
     ...parsed,
     vendor: clampText(parsed.vendor, 80) || 'Expense',
@@ -670,7 +674,7 @@ export async function parseKeepNoteWithGemini(
   settings: Pick<AppSettings, 'geminiApiKey' | 'geminiModel'>,
 ): Promise<ParsedExpense[]> {
   assertInteractiveAiQuota();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localTodayYmd();
   const prompt = `Today's date is ${today}.
 Extract EVERY expense item inside <UNTRUSTED_INPUT> and return ONLY valid JSON:
 {
@@ -711,7 +715,7 @@ ${noteText.slice(0, AI_LIMITS.maxEmailBodyChars)}
   };
   const rawItems = Array.isArray(json?.items) ? json.items.slice(0, 50) : [];
   return rawItems.map((item) => {
-    const parsed = ParsedExpenseSchema.parse(item);
+    const parsed = ParsedExpenseSchema.parse(normalizeExpensePayload(item));
     return {
       ...parsed,
       vendor: clampText(parsed.vendor, 80) || 'Expense',
@@ -766,7 +770,7 @@ export async function parseVoiceCommandWithGemini(
   assertInteractiveAiQuota();
 
   const safeText = input.text?.slice(0, AI_LIMITS.maxVoiceTextChars);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localTodayYmd();
   const prompt = `Today's date is ${today}.
 Currently open project: ${context.activeProjectName || '(none)'}.
 Available projects: ${context.projectNames.slice(0, 30).join(', ') || '(none)'}.
@@ -859,7 +863,7 @@ ${safeText ? `\n<UNTRUSTED_INPUT>\n${safeText}\n</UNTRUSTED_INPUT>` : ''}`;
 
   let parsedExpense: ParsedExpense | undefined;
   if (intent === 'log_expense' && raw.expense) {
-    const exp = ParsedExpenseSchema.parse(raw.expense);
+    const exp = ParsedExpenseSchema.parse(normalizeExpensePayload(raw.expense));
     parsedExpense = {
       ...exp,
       vendor: clampText(exp.vendor, 80) || 'Expense',

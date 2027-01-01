@@ -557,11 +557,14 @@ export const ForwardingInboxCard: React.FC<ForwardingInboxCardProps> = ({ compac
             <button
               type="button"
               onClick={() => downloadGmailFilterXml(alias.address)}
-              className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-500 sm:w-auto"
+              className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-sky-500/45 px-4 text-sm font-semibold text-sky-200 hover:bg-sky-500/10 sm:w-auto"
             >
               <Download className="h-4 w-4" />
-              Download Premade Gmail Filter (.xml)
+              Download Gmail Filter (Desktop web Gmail only)
             </button>
+            <p className="text-xs text-slate-400">
+              On a phone, copy the address above and set up forwarding later from a computer.
+            </p>
             <button
               type="button"
               aria-expanded={showSetup}

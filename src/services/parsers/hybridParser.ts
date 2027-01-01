@@ -112,19 +112,21 @@ export async function parseExpenseHybrid(
 
   if (input.imageBlob) {
     if (!hasGemini || !isOnline) {
+      const now = new Date();
+      const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       return {
         expense: {
-          vendor: 'Receipt (Review Amount)',
-          date: new Date().toISOString().slice(0, 10),
+          vendor: 'Receipt photo (needs details)',
+          date: localToday,
           amount: 0,
           currency: 'USD',
           category: 'other',
-          notes: 'Saved offline — enter amount or add Gemini API key in Settings for automatic receipt OCR.',
+          notes: 'Captured offline. Add details or retry AI scan when online.',
         },
         engine: 'offline_rules',
         warning: !hasGemini
-          ? 'Add a Gemini API key in Settings to auto-read receipt photos.'
-          : 'Offline — receipt saved locally; enter amount manually.',
+          ? 'Sign in to SiteTrac Cloud (or add an AI key in Advanced Settings) to auto-read receipt photos.'
+          : 'Offline - receipt photo saved locally; add details now or retry AI scan when online.',
       };
     }
     const parsed = await parseReceiptImageWithGemini(input.imageBlob, siteNames, settings);

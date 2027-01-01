@@ -11,6 +11,7 @@ import {
   Loader2,
   Mail,
   Pencil,
+  Plus,
   RotateCcw,
   Sparkles,
   Square,
@@ -31,7 +32,6 @@ import {
   type SiteTrip,
 } from '../types/models';
 import { scoreProjectMatch } from '../services/match/projectMatcher';
-import { ExpenseCapturePanel } from './ExpenseCapturePanel';
 import { ExpenseDetailSheet } from './ExpenseDetailSheet';
 import { ExpenseReviewCard } from './ExpenseReviewCard';
 import { ImagePreviewModal } from './ImagePreviewModal';
@@ -41,6 +41,8 @@ interface ReceiptsInboxViewProps {
   allExpenses: Expense[];
   onOpenSite: (siteId: string) => void;
   onOpenEmailImport?: () => void;
+  /** Open the main Capture flow (files to Unsorted from the Inbox). */
+  onCapture?: () => void;
 }
 
 export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
@@ -48,6 +50,7 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
   allExpenses,
   onOpenSite,
   onOpenEmailImport,
+  onCapture,
 }) => {
   const matchFeedback = useLiveQuery(() => db.matchFeedback.toArray(), [], []);
 
@@ -700,15 +703,19 @@ export const ReceiptsInboxView: React.FC<ReceiptsInboxViewProps> = ({
         </section>
       )}
 
-      {/* Quick drop directly into Unclassified Receipts */}
-      <section className="border-t border-slate-800 pt-5">
-        <ExpenseCapturePanel
-          siteTripId={UNCLASSIFIED_SITE_ID}
-          siteNames={realSites.map((s) => s.siteName)}
-          sites={realSites}
-          title="Quick-Add Receipt to Inbox (Camera, Photo / PDF, Text, Mileage, Per-Diem)"
-        />
-      </section>
+      {/* One capture flow: the main Capture sheet, filed to Unsorted from here */}
+      {onCapture && (
+        <section className="border-t border-slate-800 pt-5">
+          <button
+            type="button"
+            onClick={onCapture}
+            className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-sky-500/45 bg-sky-500/5 text-sm font-semibold text-sky-300 hover:bg-sky-500/10"
+          >
+            <Plus className="h-4 w-4" />
+            Add Cost / Receipt
+          </button>
+        </section>
+      )}
 
       {previewImg && (
         <ImagePreviewModal

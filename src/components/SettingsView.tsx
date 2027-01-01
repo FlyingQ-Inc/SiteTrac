@@ -81,6 +81,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
   const [transferCodeInput, setTransferCodeInput] = useState('');
   const [transferMsg, setTransferMsg] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<File | null>(null);
   const [backupIncludeKeys, setBackupIncludeKeys] = useState(false);
   const [lastBackupSummary, setLastBackupSummary] = useState<string | null>(null);
   const [theme, setThemeState] = useState<ThemeMode>(getTheme());
@@ -124,13 +125,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
     }
   };
 
-  const handleRestore = async (file: File) => {
-    const replace = window.confirm(
-      'Restore this backup.\n\nOK: replace everything on this device with the backup.\nCancel: merge it (newer records win, nothing is deleted).',
-    );
-    if (replace && !window.confirm('Replace all local data with the backup? Anything not in the backup will be removed.')) {
-      return;
-    }
+  const handleRestore = async (file: File, replace: boolean) => {
+    setPendingRestore(null);
     setBusy('restore');
     setError(null);
     try {
@@ -267,7 +263,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
         <div>
           <h1 className="text-xl font-bold text-white">Settings</h1>
           <p className="mt-1 text-xs text-slate-400">
-            Everything works offline. Sign in or connect Google to sync between your phone and computer.
+            Everything works offline. Sign in to SiteTrac Cloud to sync between your phone and computer.
           </p>
           <p className="mt-1 font-mono text-[11px] text-slate-500" aria-label={`App version ${APP_VERSION}`}>
             SiteTrac v{APP_VERSION}
@@ -299,172 +295,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
 
       <div className="pt-2">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">1. Account &amp; Sync</h2>
-        <p className="text-xs text-slate-500">Sign in, connect Google, and keep a backup.</p>
+        <p className="text-xs text-slate-500">SiteTrac Cloud, receipt forwarding, and a local backup.</p>
       </div>
 
       <CloudAccountCard />
 
       <ForwardingInboxCard />
-
-      {/* 1. Google Account (Gmail + Calendar + Drive) */}
-      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <Cloud className="h-5 w-5 text-sky-400" />
-            <div>
-              <h2 className="text-sm font-semibold text-white">
-                Google Account (Gmail, Calendar & Drive Sync)
-              </h2>
-              <p className="text-xs text-slate-400">
-                One OAuth login powers Gmail re-checking, Google Calendar updates, and Drive sync across Linux & Android.
-              </p>
-            </div>
-          </div>
-          {googleSession.connected && (
-            <button
-              onClick={() => {
-                signOutGoogle();
-                setGoogleSession(getGoogleSessionInfo());
-                setMessage('Disconnected Google session.');
-              }}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Sign Out
-            </button>
-          )}
-        </div>
-
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-slate-400">
-              {settings.googleClientId.trim()
-                ? `Using your Google OAuth client${settings.googleLoginHint ? ` · account ${settings.googleLoginHint}` : ''}.`
-                : 'Add your Google OAuth Client ID under Advanced to connect.'}
-            </p>
-            <div className="flex gap-2">
-              {!settings.googleClientId.trim() && (
-                <button
-                  type="button"
-                  onClick={() => setShowAdvanced(true)}
-                  className="inline-flex min-h-11 items-center rounded-xl border border-slate-700 px-3.5 text-sm text-slate-200 hover:bg-slate-800"
-                >
-                  Open Advanced
-                </button>
-              )}
-              <button
-                disabled={busy === 'google' || !settings.googleClientId.trim()}
-                onClick={() => void handleConnectGoogle()}
-                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-              >
-                {busy === 'google' ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-                {googleSession.connected ? 'Switch account' : 'Connect Google'}
-              </button>
-            </div>
-          </div>
-          {googleSession.connected && (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-emerald-400">
-                Active session: {googleSession.email || 'Connected'}
-              </span>
-              <span
-                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                  googleSession.hasGmailScope
-                    ? 'bg-emerald-500/15 text-emerald-300'
-                    : 'bg-rose-500/15 text-rose-300'
-                }`}
-              >
-                Gmail {googleSession.hasGmailScope ? '✓' : '✗'}
-              </span>
-              <span
-                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                  googleSession.hasCalendarScope
-                    ? 'bg-emerald-500/15 text-emerald-300'
-                    : 'bg-rose-500/15 text-rose-300'
-                }`}
-              >
-                Calendar {googleSession.hasCalendarScope ? '✓' : '✗'}
-              </span>
-              <span
-                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                  googleSession.hasDriveScope
-                    ? 'bg-emerald-500/15 text-emerald-300'
-                    : 'bg-rose-500/15 text-rose-300'
-                }`}
-              >
-                Drive {googleSession.hasDriveScope ? '✓' : '✗'}
-              </span>
-            </div>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-4 sm:grid-cols-3">
-          <label className="flex items-center gap-2.5 text-xs text-slate-300">
-            <input
-              type="checkbox"
-              checked={settings.autoSyncDrive}
-              onChange={(e) => void persist({ autoSyncDrive: e.target.checked })}
-              className="rounded border-slate-700 bg-slate-950"
-            />
-            Auto-sync Google Drive on launch &amp; after edits
-          </label>
-          <label className="flex items-center gap-2.5 text-xs text-slate-300">
-            <input
-              type="checkbox"
-              checked={settings.autoSyncGmailOnOpen}
-              onChange={(e) => void persist({ autoSyncGmailOnOpen: e.target.checked })}
-              className="rounded border-slate-700 bg-slate-950"
-            />
-            Auto-check Gmail &amp; PDF folios on launch
-          </label>
-          <label className="flex items-center gap-2.5 text-xs text-slate-300">
-            <input
-              type="checkbox"
-              checked={settings.autoSyncCalendar}
-              onChange={(e) => void persist({ autoSyncCalendar: e.target.checked })}
-              className="rounded border-slate-700 bg-slate-950"
-            />
-            Auto-update/remove Google Calendar events
-          </label>
-        </div>
-
-        {/* Google Drive Sync Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
-          <div>
-            <p className="text-xs font-semibold text-white">Google Drive Cross-Device Sync</p>
-            <p className="text-[11px] text-slate-400">
-              Conflict-safe per-record JSON + attachments in <code className="text-sky-300">My Drive / SiteTrac</code>.
-              {settings.lastDriveSyncAt
-                ? ` Last synced: ${settings.lastDriveSyncAt.slice(0, 16).replace('T', ' ')}`
-                : ' Never synced yet.'}
-            </p>
-          </div>
-          <button
-            disabled={busy === 'drive' || !googleSession.connected}
-            onClick={() => void handleDriveSync()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
-          >
-            {busy === 'drive' ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="h-3.5 w-3.5" />
-            )}
-            Sync Drive Now
-          </button>
-          {driveSyncResult && (
-            <div
-              className={`w-full rounded-lg border p-2.5 text-xs ${
-                driveSyncResult.ok
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
-                  : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
-              }`}
-            >
-              {driveSyncResult.text}
-            </div>
-          )}
-        </div>
-
-      </section>
 
       {/* Backup & Restore */}
       <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
@@ -484,7 +320,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
             onChange={(e) => setBackupIncludeKeys(e.target.checked)}
             className="h-5 w-5"
           />
-          Include API keys in the backup (keep the file private)
+          Include saved sign-in and AI keys in the backup (keep the file private)
         </label>
         <input
           ref={restoreInputRef}
@@ -494,7 +330,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
           onChange={(e) => {
             const f = e.target.files?.[0];
             e.target.value = '';
-            if (f) void handleRestore(f);
+            if (f) setPendingRestore(f);
           }}
         />
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -517,6 +353,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
             Import / restore backup
           </button>
         </div>
+        {pendingRestore && (
+          <div role="alertdialog" aria-label="Restore backup" className="space-y-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3">
+            <div>
+              <p className="text-sm font-semibold text-amber-100">Restore {pendingRestore.name}?</p>
+              <p className="mt-1 text-xs text-amber-100/85">
+                <strong>Merge</strong> adds the backup to what is here. Newer records win and nothing is deleted.
+                <br />
+                <strong>Replace</strong> wipes this device first. Anything not in the backup is removed.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <button
+                type="button"
+                onClick={() => void handleRestore(pendingRestore, false)}
+                className="min-h-11 rounded-xl bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-500"
+              >
+                Merge
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRestore(pendingRestore, true)}
+                className="min-h-11 rounded-xl border border-rose-500/50 bg-rose-500/10 px-4 text-sm font-semibold text-rose-200 hover:bg-rose-500/20"
+              >
+                Replace everything
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingRestore(null)}
+                className="min-h-11 rounded-xl border border-slate-700 px-4 text-sm font-semibold text-slate-200 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
         {lastBackupSummary && <p className="text-xs text-slate-400">{lastBackupSummary}</p>}
       </section>
 
@@ -693,25 +564,187 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
         >
           <span>
             <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400">4. Advanced</span>
-            <span className="block text-sm text-slate-200">
-              Advanced: BYO Google OAuth Client ID, Gemini API Key, Transfer Code, Local Folder &amp; Data Tools
+            <span className="block text-sm font-semibold text-slate-200">Advanced / Self-Hosted Integrations</span>
+            <span className="block text-xs text-slate-400">
+              Your own Google or Microsoft sign-in, your own Gemini key, folder sync, setup codes, and data tools.
+              Most people never need these.
             </span>
           </span>
           <ChevronDown className={`h-5 w-5 shrink-0 text-slate-400 transition ${showAdvanced ? 'rotate-180' : ''}`} />
         </button>
         {showAdvanced && (
           <div id="settings-advanced" className="space-y-6 border-t border-slate-800 p-3 sm:p-4">
+      {/* 1. Google Account (Gmail + Calendar + Drive) */}
+      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Cloud className="h-5 w-5 text-sky-400" />
+            <div>
+              <h2 className="text-sm font-semibold text-white">
+                Google Account (Gmail, Calendar & Drive Sync)
+              </h2>
+              <p className="text-xs text-slate-400">
+                One Google sign-in powers Gmail re-checking, Google Calendar updates, and Drive sync on desktop and Android.
+              </p>
+            </div>
+          </div>
+          {googleSession.connected && (
+            <button
+              onClick={() => {
+                signOutGoogle();
+                setGoogleSession(getGoogleSessionInfo());
+                setMessage('Disconnected Google session.');
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
+          )}
+        </div>
+
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-slate-400">
+              {settings.googleClientId.trim()
+                ? `Using your own Google sign-in${settings.googleLoginHint ? ` · account ${settings.googleLoginHint}` : ''}.`
+                : 'Add your Google Client ID below to connect.'}
+            </p>
+            <div className="flex gap-2">
+              {!settings.googleClientId.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced(true)}
+                  className="inline-flex min-h-11 items-center rounded-xl border border-slate-700 px-3.5 text-sm text-slate-200 hover:bg-slate-800"
+                >
+                  Open Advanced
+                </button>
+              )}
+              <button
+                disabled={busy === 'google' || !settings.googleClientId.trim()}
+                onClick={() => void handleConnectGoogle()}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                {busy === 'google' ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                {googleSession.connected ? 'Switch account' : 'Connect Google'}
+              </button>
+            </div>
+          </div>
+          {googleSession.connected && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-emerald-400">
+                Active session: {googleSession.email || 'Connected'}
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  googleSession.hasGmailScope
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-rose-500/15 text-rose-300'
+                }`}
+              >
+                Gmail {googleSession.hasGmailScope ? '✓' : '✗'}
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  googleSession.hasCalendarScope
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-rose-500/15 text-rose-300'
+                }`}
+              >
+                Calendar {googleSession.hasCalendarScope ? '✓' : '✗'}
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  googleSession.hasDriveScope
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-rose-500/15 text-rose-300'
+                }`}
+              >
+                Drive {googleSession.hasDriveScope ? '✓' : '✗'}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-4 sm:grid-cols-3">
+          <label className="flex items-center gap-2.5 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={settings.autoSyncDrive}
+              onChange={(e) => void persist({ autoSyncDrive: e.target.checked })}
+              className="rounded border-slate-700 bg-slate-950"
+            />
+            Auto-sync Google Drive on launch &amp; after edits
+          </label>
+          <label className="flex items-center gap-2.5 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={settings.autoSyncGmailOnOpen}
+              onChange={(e) => void persist({ autoSyncGmailOnOpen: e.target.checked })}
+              className="rounded border-slate-700 bg-slate-950"
+            />
+            Auto-check Gmail &amp; PDF folios on launch
+          </label>
+          <label className="flex items-center gap-2.5 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={settings.autoSyncCalendar}
+              onChange={(e) => void persist({ autoSyncCalendar: e.target.checked })}
+              className="rounded border-slate-700 bg-slate-950"
+            />
+            Auto-update/remove Google Calendar events
+          </label>
+        </div>
+
+        {/* Google Drive Sync Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
+          <div>
+            <p className="text-xs font-semibold text-white">Google Drive Cross-Device Sync</p>
+            <p className="text-[11px] text-slate-400">
+              Conflict-safe per-record JSON + attachments in <code className="text-sky-300">My Drive / SiteTrac</code>.
+              {settings.lastDriveSyncAt
+                ? ` Last synced: ${settings.lastDriveSyncAt.slice(0, 16).replace('T', ' ')}`
+                : ' Never synced yet.'}
+            </p>
+          </div>
+          <button
+            disabled={busy === 'drive' || !googleSession.connected}
+            onClick={() => void handleDriveSync()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
+          >
+            {busy === 'drive' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" />
+            )}
+            Sync Drive Now
+          </button>
+          {driveSyncResult && (
+            <div
+              className={`w-full rounded-lg border p-2.5 text-xs ${
+                driveSyncResult.ok
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                  : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+              }`}
+            >
+              {driveSyncResult.text}
+            </div>
+          )}
+        </div>
+
+      </section>
+
       {/* Advanced: BYO Google OAuth client */}
       <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
         <div>
-          <h2 className="text-sm font-semibold text-white">Google OAuth (bring your own client)</h2>
+          <h2 className="text-sm font-semibold text-white">Google sign-in (bring your own)</h2>
           <p className="text-xs text-slate-400">
-            Saved when you leave a field or press Save. See README.md for the 2-minute setup.
+            For people who run their own Google sign-in. Saved when you leave a field or press Save.
           </p>
         </div>
         <div>
           <label className="mb-1 block text-xs font-medium text-slate-400" htmlFor="set-google-client">
-            Google OAuth 2.0 Web Client ID
+            Google Web Client ID
           </label>
           <input
             id="set-google-client"
@@ -766,7 +799,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
                 Work Outlook / Microsoft 365 (Mail.Read via PKCE)
               </h2>
               <p className="text-xs text-slate-400">
-                Scan corporate Outlook/Exchange inboxes &amp; PDF folios with SPA refresh tokens (no backend or client secret required).
+                Scan a work Outlook or Microsoft 365 inbox for bookings and PDF hotel bills.
               </p>
             </div>
           </div>
@@ -788,7 +821,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="sm:col-span-2">
             <label className="mb-1 block text-xs font-medium text-slate-400">
-              Microsoft Entra (Azure) SPA Application Client ID
+              Microsoft app Client ID (from your IT admin)
             </label>
             <input
               value={settings.microsoftClientId ?? ''}
@@ -843,17 +876,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
           <KeyRound className="h-5 w-5 text-amber-400" />
           <div>
             <h2 className="text-sm font-semibold text-white">
-              Hybrid AI Parser (Gemini Flash: emails, receipt photos, and voice)
+              Your own Gemini key (emails, receipt photos, and voice)
             </h2>
             <p className="text-xs text-slate-400">
-              Deterministic Schema.org/regex parsers run free offline; Gemini handles messy cancellation emails, receipt OCR, and voice expense notes.
+              Built-in readers work offline for free. A Gemini key adds help with messy emails, receipt photos, and voice notes.
             </p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="sm:col-span-2">
-            <label className="mb-1 block text-xs font-medium text-slate-400">Gemini API Key</label>
+            <label className="mb-1 block text-xs font-medium text-slate-400">Gemini key (from Google AI Studio)</label>
             <input
               type="password"
               value={settings.geminiApiKey}
@@ -943,7 +976,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
         </div>
       </section>
 
-      {/* 3. Transfer API Settings to Phone (No Thumb-Typing Keys!) */}
+      {/* Transfer setup code (SITETRAC: base64) to another device */}
       <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -953,7 +986,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
                 Transfer Setup to Phone / Another Device
               </h2>
               <p className="text-xs text-slate-400">
-                Copy one setup code on desktop and paste it on Android to transfer your OAuth Client ID, Travel Gmail, and Gemini key instantly.
+                Copy one setup code on desktop and paste it on your phone to move your Google Client ID, travel Gmail, and Gemini key.
               </p>
             </div>
           </div>
@@ -1019,10 +1052,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ topSlot, onOpenOnboa
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800/80 bg-slate-950/40 p-3.5">
             <div>
               <p className="text-xs font-semibold text-slate-200">
-                Optional: Local Folder / Syncthing Sync
+                Optional: Local folder sync (works with Syncthing)
               </p>
               <p className="text-[11px] text-slate-400">
-                Uses the exact same conflict-safe folder structure for local backups or Syncthing.
+                Writes the same safe folder layout as Drive sync, for local backups or a synced folder.
               </p>
             </div>
             <button

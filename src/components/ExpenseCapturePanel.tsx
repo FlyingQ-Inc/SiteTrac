@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   FileUp,
+  Maximize2,
   Loader2,
   Sparkles,
   Type,
@@ -21,6 +22,7 @@ import {
   saveDocumentWithBlob,
 } from '../db/database';
 import { AI_LIMITS } from '../services/parsers/aiGuardrails';
+import { ImagePreviewModal } from './ImagePreviewModal';
 import { parseExpenseHybrid } from '../services/parsers/hybridParser';
 import { scoreProjectMatch, type ProjectMatchResult } from '../services/match/projectMatcher';
 import {
@@ -77,6 +79,11 @@ interface MatchSignals {
 const INPUT =
   'min-h-11 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-base text-white focus:border-sky-500 focus:outline-none disabled:opacity-40';
 const LABEL = 'mb-1 block text-xs font-medium text-slate-400';
+
+/** Vendor used when a receipt photo is saved before it could be read (offline or no AI). */
+const OFFLINE_RECEIPT_VENDOR = 'Receipt photo (needs details)';
+const OFFLINE_RECEIPT_REASON =
+  'Offline receipt photo captured. Add details or retry AI scan when online.';
 
 export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
   siteTripId,
@@ -141,6 +148,7 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
   // Receipt is staged in memory and only written to the database on Save.
   const [stagedFile, setStagedFile] = useState<File | null>(null);
   const [stagedUrl, setStagedUrl] = useState<string | null>(null);
+  const [zoomOpen, setZoomOpen] = useState(false);
 
   // Project suggestion
   const [signals, setSignals] = useState<MatchSignals | null>(null);
@@ -343,7 +351,9 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
   const saveExpense = async (closeAfter: boolean) => {
     const amt = amount.trim() ? Number.parseFloat(amount) : 0;
     const hasReceipt = Boolean(stagedFile);
-    if (!vendor.trim()) {
+    // A receipt photo can always be saved, even offline with nothing filled in yet.
+    const offlinePhoto = hasReceipt && !vendor.trim();
+    if (!vendor.trim() && !hasReceipt) {
       setErrorMsg('Enter a vendor.');
       return;
     }
@@ -382,7 +392,7 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
         siteTripId: target,
         entryType,
         category,
-        vendor: vendor.trim(),
+        vendor: offlinePhoto ? OFFLINE_RECEIPT_VENDOR : vendor.trim(),
         date,
         amount: roundMoney(amt),
         tax: parsedTax && Number.isFinite(parsedTax) ? roundMoney(parsedTax) : undefined,
@@ -398,13 +408,15 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
         perDiemDays: perDiemMeta?.days,
         perDiemRate: perDiemMeta?.rate,
         inputMethod,
-        reviewStatus: isUnclassified || needsAmount ? 'needs_review' : 'confirmed',
-        reviewKind: needsAmount ? 'amount' : isUnclassified ? 'project' : undefined,
-        reviewReason: needsAmount
-          ? 'Receipt saved. Enter the total.'
-          : isUnclassified
-            ? 'No project yet. Sort it into one from the Inbox.'
-            : undefined,
+        reviewStatus: offlinePhoto || isUnclassified || needsAmount ? 'needs_review' : 'confirmed',
+        reviewKind: offlinePhoto || needsAmount ? 'amount' : isUnclassified ? 'project' : undefined,
+        reviewReason: offlinePhoto
+          ? OFFLINE_RECEIPT_REASON
+          : needsAmount
+            ? 'Receipt saved. Enter the total.'
+            : isUnclassified
+              ? 'No project yet. Sort it into one from the Inbox.'
+              : undefined,
         assignedBy: isUnclassified ? undefined : 'user',
         matchConfidence: targetCandidate?.score,
         matchReasons: targetCandidate?.reasons,
@@ -578,17 +590,32 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
           />
           {stagedFile ? (
             <div className="flex items-center gap-3">
-              <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
-                {stagedUrl && !stagedIsPdf ? (
+              {stagedUrl && !stagedIsPdf ? (
+                <button
+                  type="button"
+                  onClick={() => setZoomOpen(true)}
+                  className="group relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-800 bg-slate-900 focus:border-sky-500 focus:outline-none"
+                  aria-label="Zoom in on the receipt photo"
+                  title="Tap to zoom"
+                >
                   <img src={stagedUrl} alt="Receipt" className="h-full w-full object-cover" />
-                ) : (
+                  <span className="absolute right-0.5 bottom-0.5 rounded-md bg-black/60 p-0.5 text-white">
+                    <Maximize2 className="h-3 w-3" />
+                  </span>
+                </button>
+              ) : (
+                <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
                   <FileUp className="h-6 w-6 text-violet-400" />
-                )}
-              </div>
+                </div>
+              )}
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-semibold text-white">{stagedFile.name || 'Receipt photo'}</p>
                 <p className="text-xs text-slate-400">
-                  {parsing ? 'Reading the receipt...' : 'Saved with the cost when you press Save.'}
+                  {parsing
+                    ? 'Reading the receipt...'
+                    : stagedIsPdf
+                      ? 'Saved with the cost when you press Save.'
+                      : 'Tap the photo to zoom. Save now and add details later if you are offline.'}
                 </p>
               </div>
               <button
@@ -927,6 +954,15 @@ export const ExpenseCapturePanel: React.FC<ExpenseCapturePanelProps> = ({
           </button>
         </div>
       </form>
+      {zoomOpen && stagedFile && !stagedIsPdf && (
+        <div data-receipt-zoom className="relative z-[60]">
+          <ImagePreviewModal
+            filename={stagedFile.name || 'Receipt photo'}
+            blob={stagedFile}
+            onClose={() => setZoomOpen(false)}
+          />
+        </div>
+      )}
     </div>
   );
 };

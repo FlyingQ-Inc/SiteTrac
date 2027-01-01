@@ -92,11 +92,20 @@ export function normalizeCode(code?: string): string {
   return (code ?? '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
 }
 
+function localDateYmd(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function toIsoDate(iso?: string): string {
-  if (!iso) return new Date().toISOString().slice(0, 10);
+  if (!iso) return localDateYmd(new Date());
+  const ymd = iso.trim().match(/^(\d{4}-\d{2}-\d{2})/);
+  if (ymd) return ymd[1];
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return new Date().toISOString().slice(0, 10);
-  return d.toISOString().slice(0, 10);
+  if (Number.isNaN(d.getTime())) return localDateYmd(new Date());
+  return localDateYmd(d);
 }
 
 function daysBetween(dateA: string, dateB: string): number {
@@ -375,6 +384,12 @@ export async function reconcileParsedBookingEvent(
       expPayload?.category ??
       (event.bookingType ? bookingCategory(event.bookingType) : 'meals');
 
+    const allowFuzzyReceiptMerge =
+      category === 'lodging' ||
+      category === 'rental_car' ||
+      category === 'airfare' ||
+      category === 'meals';
+
     const duplicateReceipt =
       amount > 0
         ? allActiveExpenses.find((e) => {
@@ -383,9 +398,12 @@ export async function reconcileParsedBookingEvent(
             if (daysBetween(e.date, receiptDate) > 1.5) return false;
             if (!vendorsLikelySameReceipt(e.vendor, vendor)) return false;
             const diff = Math.abs(e.amount - amount);
+            if (diff <= 0.05) return true;
+            if (!allowFuzzyReceiptMerge) return false;
             const maxAmt = Math.max(e.amount, amount, 1);
-            // Same amount (exact duplicate) OR within 25% (e.g. confirmation estimate vs final receipt with tip/refund)
-            return diff <= 0.05 || diff / maxAmt <= 0.25;
+            // Only merge estimate-vs-final variance (e.g. tip/tax adjustment) on hotels/cars/flights/meals,
+            // never on repeat same-day rideshare or fuel stops!
+            return diff / maxAmt <= 0.25;
           })
         : undefined;
 
@@ -560,6 +578,17 @@ export async function reconcileParsedBookingEvent(
       };
     }
 
+    if (meta.emailId && existing.sourceEmailIds.includes(meta.emailId)) {
+      const siteTrip = await database.siteTrips.get(existing.siteTripId);
+      return {
+        action: 'cancelled',
+        booking: existing,
+        siteTrip,
+        flaggedExpenses: [],
+        summary: `Already processed cancellation email for ${existing.vendor} (${existing.confirmationCode})`,
+      };
+    }
+
     const revision: BookingRevision = {
       id: createId('rev'),
       timestamp: ts,
@@ -609,7 +638,7 @@ export async function reconcileParsedBookingEvent(
           currency: event.currency || existing.currency,
           inputMethod: meta.source === 'manual' ? 'text' : 'email_sync',
           reviewStatus: 'needs_review',
-          reviewReason: `Booking ${existing.confirmationCode} cancelled — verify detected $${event.refundAmount.toFixed(2)} refund.`,
+          reviewReason: `Booking ${existing.confirmationCode} cancelled - verify detected $${event.refundAmount.toFixed(2)} refund.`,
           notes: event.summary,
         },
         ts,
@@ -629,7 +658,7 @@ export async function reconcileParsedBookingEvent(
           currency: event.currency || existing.currency,
           inputMethod: meta.source === 'manual' ? 'text' : 'email_sync',
           reviewStatus: 'needs_review',
-          reviewReason: `Booking ${existing.confirmationCode} cancelled — verify $${event.travelCreditAmount.toFixed(2)} travel credit issued.`,
+          reviewReason: `Booking ${existing.confirmationCode} cancelled - verify $${event.travelCreditAmount.toFixed(2)} travel credit issued.`,
           notes: event.summary,
         },
         ts,
@@ -650,7 +679,7 @@ export async function reconcileParsedBookingEvent(
           currency: event.currency || existing.currency,
           inputMethod: meta.source === 'manual' ? 'text' : 'email_sync',
           reviewStatus: 'needs_review',
-          reviewReason: `Booking ${existing.confirmationCode} cancelled — confirm if $${originalCharge.toFixed(2)} was refunded, issued as travel credit, or forfeited.`,
+          reviewReason: `Booking ${existing.confirmationCode} cancelled - confirm if $${originalCharge.toFixed(2)} was refunded, issued as travel credit, or forfeited.`,
           notes: event.summary,
         },
         ts,
@@ -692,6 +721,16 @@ export async function reconcileParsedBookingEvent(
 
   // ---------- 2. MODIFICATION / UPDATE / FOLIO RECEIPT FOR EXISTING BOOKING ----------
   if (existing) {
+    if (meta.emailId && existing.sourceEmailIds.includes(meta.emailId)) {
+      const siteTrip = await database.siteTrips.get(existing.siteTripId);
+      return {
+        action: 'modified',
+        booking: existing,
+        siteTrip,
+        flaggedExpenses: [],
+        summary: `Already processed update email for ${existing.vendor} (${existing.confirmationCode})`,
+      };
+    }
     const newCost = event.expense?.amount ?? event.totalCost ?? existing.estimatedCost;
     const prevCost = existing.estimatedCost ?? 0;
     const costDiff =
@@ -768,7 +807,7 @@ export async function reconcileParsedBookingEvent(
           reviewReason:
             newCost && newCost > 0
               ? undefined
-              : `PDF folio attached for ${updatedBooking.vendor} (${updatedBooking.confirmationCode}) — verify total amount.`,
+              : `PDF folio attached for ${updatedBooking.vendor} (${updatedBooking.confirmationCode}) - verify total amount.`,
           receiptDocumentId: attachedDocId,
           sourceEmailId: meta.emailId,
           notes: `Imported from booking ${updatedBooking.confirmationCode}${attachedDocId ? ' (folio/receipt attached)' : ''}`,
@@ -805,8 +844,8 @@ export async function reconcileParsedBookingEvent(
           inputMethod: meta.source === 'manual' ? 'text' : 'email_sync',
           reviewStatus: 'needs_review',
           reviewReason: isExtra
-            ? `Booking ${updatedBooking.confirmationCode} modified — fare/rate increased by $${Math.abs(costDiff).toFixed(2)}.`
-            : `Booking ${updatedBooking.confirmationCode} modified — price decreased by $${Math.abs(costDiff).toFixed(2)}; confirm refund or credit.`,
+            ? `Booking ${updatedBooking.confirmationCode} modified - fare/rate increased by $${Math.abs(costDiff).toFixed(2)}.`
+            : `Booking ${updatedBooking.confirmationCode} modified - price decreased by $${Math.abs(costDiff).toFixed(2)}; confirm refund or credit.`,
           receiptDocumentId: attachedDocId,
           notes: event.summary,
         },
@@ -815,7 +854,13 @@ export async function reconcileParsedBookingEvent(
       flaggedExpenses.push(exp);
     }
 
-    if (event.feeAmount && event.feeAmount > 0) {
+    const feeAlreadyCoveredByCostDiff =
+      existingCharges.length > 0 &&
+      costDiff > 0 &&
+      event.feeAmount !== undefined &&
+      Math.abs(costDiff - event.feeAmount) <= 0.05;
+
+    if (event.feeAmount && event.feeAmount > 0 && !feeAlreadyCoveredByCostDiff) {
       const feeExp = await createFlaggedExpense(
         database,
         {

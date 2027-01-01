@@ -38,7 +38,7 @@ export interface CloudAccountCardProps {
 export const CloudAccountCard: React.FC<CloudAccountCardProps> = ({ compact = false }) => {
   const configured = isSupabaseConfigured();
   const [session, setSession] = useState<Session | null>(null);
-  const [mode, setMode] = useState<'signin' | 'signup' | 'magic'>('signin');
+  const [mode, setMode] = useState<'signin' | 'signup' | 'magic'>('signup');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -83,9 +83,8 @@ export const CloudAccountCard: React.FC<CloudAccountCardProps> = ({ compact = fa
           <div>
             <h2 className="text-sm font-semibold text-white">SiteTrac Cloud (Optional)</h2>
             <p className="text-xs text-slate-400">
-              Configure <code className="text-sky-300">VITE_SUPABASE_URL</code> and{' '}
-              <code className="text-sky-300">VITE_SUPABASE_ANON_KEY</code> to enable multi-device
-              cloud sync and server-guarded bundled AI.
+              Cloud sync is not available in this build. Everything still works offline on this
+              device, and you can back up from Settings.
             </p>
           </div>
         </div>
@@ -179,7 +178,7 @@ export const CloudAccountCard: React.FC<CloudAccountCardProps> = ({ compact = fa
       setSession(null);
       setQuota(null);
       setStatusMsg(
-        'Your SiteTrac Cloud account, synced Postgres data, and cloud receipt files have been permanently deleted. Local offline data on this device was kept untouched.',
+        'Your SiteTrac Cloud account, synced cloud data, and cloud receipt files have been permanently deleted. Local offline data on this device was kept untouched.',
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Account deletion failed.');
@@ -214,8 +213,8 @@ export const CloudAccountCard: React.FC<CloudAccountCardProps> = ({ compact = fa
             </div>
             <p className="text-xs text-slate-400">
               {session?.user
-                ? `Signed in as ${session.user.email}. Automatic multi-device sync, encrypted receipt vault, and server-guarded AI.`
-                : 'Sign in once to sync projects, costs, and PDF receipts across your phone & desktop with zero API key setup.'}
+                ? `Signed in as ${session.user.email}. Your projects, costs, and receipts sync across your devices, and receipt reading is included.`
+                : 'Create a free account to sync projects, costs, and receipts across your phone and computer. No setup needed.'}
             </p>
           </div>
         </div>
@@ -268,8 +267,7 @@ export const CloudAccountCard: React.FC<CloudAccountCardProps> = ({ compact = fa
                 />
               </div>
               <p className="mt-1.5 text-[11px] text-slate-500">
-                Protected by server-side jailbreak filtering, strict JSON schema, and{' '}
-                {quota.perMinuteLimit}/min rate limit.
+                Up to {quota.perMinuteLimit} receipt reads per minute.
               </p>
             </div>
           )}
@@ -346,7 +344,7 @@ export const CloudAccountCard: React.FC<CloudAccountCardProps> = ({ compact = fa
                 </p>
                 <p className="text-[11px] text-rose-200/80">
                   This immediately removes your cloud projects, expenses, travel bookings, uploaded
-                  receipt files, and login from Supabase. Local offline data on this device stays
+                  receipt files, and login from SiteTrac Cloud. Local offline data on this device stays
                   intact unless you clear local data below. Type <strong>DELETE</strong> to confirm.
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
@@ -390,8 +388,8 @@ export const CloudAccountCard: React.FC<CloudAccountCardProps> = ({ compact = fa
           <div className="inline-flex rounded-xl border border-slate-800 bg-slate-950 p-1 text-xs">
             {(
               [
-                ['signin', 'Sign In', LogIn],
                 ['signup', 'Create Account', UserPlus],
+                ['signin', 'Sign In', LogIn],
                 ['magic', 'Magic Link', Mail],
               ] as const
             ).map(([id, label, Icon]) => (

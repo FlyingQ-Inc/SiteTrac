@@ -3,9 +3,13 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertTriangle,
   ArrowRight,
+  BedDouble,
+  Car,
+  Check,
   ChevronDown,
   ChevronRight,
   Cloud,
+  Copy,
   History,
   House,
   Inbox,
@@ -13,6 +17,7 @@ import {
   Mail,
   MapPin,
   Moon,
+  Plane,
   Plus,
   Search,
   Settings,
@@ -100,6 +105,7 @@ export const App: React.FC = () => {
   const [theme, setThemeState] = useState<ThemeMode>(getTheme());
   const [showPastSection, setShowPastSection] = useState(false);
   const [showCapture, setShowCapture] = useState(false);
+  const [copiedBookingId, setCopiedBookingId] = useState<string | null>(null);
   const [showSyncSheet, setShowSyncSheet] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [onboardingChecked, setOnboardingChecked] = useState(false);
@@ -312,7 +318,7 @@ export const App: React.FC = () => {
             {!isOnline && (
               <span
                 className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-300"
-                title="Working offline — all data stored locally"
+                title="Working offline. All data is stored on this device."
               >
                 <WifiOff className="h-3 w-3" />
               </span>
@@ -581,18 +587,6 @@ export const App: React.FC = () => {
                           : 'Sign in'}
               </span>
             </button>
-            <button
-              type="button"
-              onClick={() => setNav('settings')}
-              className={`inline-flex min-h-10 min-w-10 items-center justify-center rounded-xl border ${
-                nav === 'settings' || nav === 'sync'
-                  ? 'border-sky-500/50 bg-sky-500/10 text-sky-300'
-                  : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:text-white'
-              }`}
-              aria-label="Settings"
-            >
-              <Settings className="h-4 w-4" />
-            </button>
           </div>
         </header>
 
@@ -605,6 +599,7 @@ export const App: React.FC = () => {
               requestedTab={requestedTab}
               onBack={() => setSelectedSiteId(null)}
               onDeleted={() => setSelectedSiteId(null)}
+              onCapture={() => setShowCapture(true)}
             />
           )}
 
@@ -642,6 +637,17 @@ export const App: React.FC = () => {
                   (b) => b.siteTripId === heroSite.id && b.status !== 'cancelled',
                 ).length;
                 const docs = allDocuments.filter((d) => d.siteTripId === heroSite.id).length;
+                // Next current or upcoming booking (still in progress or starting later)
+                const nowMs = Date.now();
+                const nextBooking =
+                  allBookings
+                    .filter(
+                      (b) =>
+                        b.siteTripId === heroSite.id &&
+                        b.status !== 'cancelled' &&
+                        new Date(b.endAt || b.startAt).getTime() >= nowMs,
+                    )
+                    .sort((a, b) => a.startAt.localeCompare(b.startAt))[0] ?? null;
                 const budgetRemaining =
                   heroSite.budget && heroSite.budget > 0 ? heroSite.budget - fin.netJobTotal : null;
                 return (
@@ -705,6 +711,55 @@ export const App: React.FC = () => {
                         <div className="font-mono text-base font-bold text-slate-100">{legs}</div>
                       </div>
                     </div>
+                    {nextBooking && (() => {
+                      const BookingIcon =
+                        nextBooking.type === 'flight' ? Plane : nextBooking.type === 'hotel' ? BedDouble : Car;
+                      const start = new Date(nextBooking.startAt);
+                      const inProgress = start.getTime() <= nowMs;
+                      const when = Number.isNaN(start.getTime())
+                        ? ''
+                        : start.toLocaleString(undefined, {
+                            weekday: 'short',
+                            month: 'short',
+                            day: 'numeric',
+                            hour: 'numeric',
+                            minute: '2-digit',
+                          });
+                      const code = nextBooking.confirmationCode?.trim();
+                      const copied = copiedBookingId === nextBooking.id;
+                      return (
+                        <div className="mt-3 flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2.5">
+                          <BookingIcon className="h-5 w-5 shrink-0 text-sky-300" />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                              {inProgress ? 'Current booking' : 'Next booking'}
+                            </div>
+                            <div className="truncate text-sm font-semibold text-white">{nextBooking.vendor}</div>
+                            {when && <div className="text-xs text-slate-400">{when}</div>}
+                          </div>
+                          {code && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(code);
+                                  setCopiedBookingId(nextBooking.id);
+                                  window.setTimeout(() => setCopiedBookingId(null), 2000);
+                                } catch {
+                                  window.prompt('Copy confirmation code', code);
+                                }
+                              }}
+                              className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border border-slate-700 px-3 font-mono text-sm font-bold text-sky-300 hover:bg-slate-800"
+                              aria-label={`Copy confirmation code ${code}`}
+                              title="Copy confirmation code"
+                            >
+                              {copied ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
+                              {copied ? 'Copied' : code}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
                     <button
                       type="button"
                       onClick={() => setSelectedSiteId(heroSite.id)}
@@ -716,15 +771,6 @@ export const App: React.FC = () => {
                   </section>
                 );
               })()}
-
-              <button
-                type="button"
-                onClick={() => setShowCapture(true)}
-                className="flex min-h-14 w-full items-center justify-center gap-2.5 rounded-2xl bg-sky-600 text-base font-bold text-white shadow-xs hover:bg-sky-500 lg:hidden"
-              >
-                <Plus className="h-5 w-5" />
-                Capture
-              </button>
 
               {syncState.phase === 'needs_reconnect' && isOnline && !isNativeCapacitorApp() && !syncState.cloudEmail && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
@@ -1145,6 +1191,7 @@ export const App: React.FC = () => {
                 setNav('sites');
               }}
               onOpenEmailImport={() => setNav('sync')}
+              onCapture={() => setShowCapture(true)}
             />
           )}
 
@@ -1304,6 +1351,11 @@ export const App: React.FC = () => {
           setShowOnboarding(false);
           setSelectedSiteId(siteId);
           setNav('sites');
+        }}
+        onCreateProject={() => {
+          setShowOnboarding(false);
+          setNav('sites');
+          setShowNewSite(true);
         }}
       />
 

@@ -636,13 +636,22 @@ export function parseExpenseTextDeterministic(
       .slice(0, 40) ||
     'Expense';
 
-  const matchedSite = siteNames.find((name) =>
-    lower.includes(name.toLowerCase().split(' ')[0]),
-  );
+  const SITE_STOP_WORDS = new Set(['the', 'new', 'old', 'north', 'south', 'east', 'west', 'site', 'project', 'trip', 'job']);
+  const matchedSite = siteNames.find((name) => {
+    const tokens = name
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((t) => t.length >= 4 && !SITE_STOP_WORDS.has(t));
+    if (tokens.length === 0) return lower.includes(name.toLowerCase());
+    return tokens.some((token) => lower.includes(token));
+  });
+
+  const now = new Date();
+  const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
   return {
     vendor: cleanedVendor,
-    date: new Date().toISOString().slice(0, 10),
+    date: localToday,
     amount: Number.isFinite(amount) ? amount : 0,
     currency: 'USD',
     category,

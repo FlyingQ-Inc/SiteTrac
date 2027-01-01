@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /* ==========================================================================
-   SiteTrac Visual System — Warm Charcoal Dark (Default) + Soft Daylight Light
+   SiteTrac Visual System: Warm Charcoal Dark (Default) + Soft Daylight Light
    Designed for low eye-strain, crisp hierarchy, and comfortable long sessions.
    ========================================================================== */
 
@@ -47,7 +47,7 @@
 html.theme-light {
   color-scheme: light;
 
-  /* Soft warm paper daylight palette — zero blinding pure-white glare */
+  /* Soft warm paper daylight palette: zero blinding pure-white glare */
   --color-slate-950: #f3f1eb;
   --color-slate-900: #ffffff;
   --color-slate-800: #e4e0d6;
@@ -182,9 +182,7 @@ html.theme-light .bg-black\/70 {
   background-color: rgba(23, 25, 31, 0.45);
 }
 
-html.theme-light .text-slate-950 {
-  color: #ffffff;
-}
+/* text-slate-950 is left untouched in Light Mode so amber/sky badges keep dark, readable text. */
 
 @media print {
   .no-print {

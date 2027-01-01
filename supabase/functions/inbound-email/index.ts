@@ -300,7 +300,15 @@ function bookingDetails(type: string, value: unknown, vendor: string) {
   }
 }
 
-function buildRows(sites: Site[], extracted: Record<string, unknown>, receivedAt: string, files: Attachment[]) {
+export function parseInboundRecipientToken(toAddress: string, configuredDomain = 'flyingqmail.com'): string | undefined {
+  const domain = configuredDomain.trim().toLowerCase() || 'flyingqmail.com';
+  const allowedDomains = Array.from(new Set([domain, 'flyingqmail.com', 'in.flyingqforge.com']));
+  const domainPattern = allowedDomains.map((d) => d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const recipientRe = new RegExp(`^(?:receipts\\+)?(r_[a-f0-9]{24})@(?:${domainPattern})$`);
+  return text(toAddress, 320).toLowerCase().match(recipientRe)?.[1];
+}
+
+export function buildRows(sites: Site[], extracted: Record<string, unknown>, receivedAt: string, files: Attachment[]) {
   const rawBooking = record(extracted.booking);
   const rawExpense = record(extracted.expense);
   const type = text(rawBooking.type);
@@ -334,11 +342,15 @@ function buildRows(sites: Site[], extracted: Record<string, unknown>, receivedAt
   const defaultCategory = type === 'flight' ? 'airfare' : type === 'hotel' ? 'lodging' : type === 'car' ? 'rental_car' : 'other';
   const category = text(rawExpense.category);
   const entryType = text(rawExpense.entryType);
-  const expense = amount === null ? null : {
+  const rawAmount = amount;
+  const absAmount = amount === null ? null : Math.abs(amount);
+  const rawTax = money(rawExpense.tax);
+  const absTax = rawTax === null ? null : Math.abs(rawTax);
+  const expense = absAmount === null ? null : {
     id: crypto.randomUUID(), site_trip_id: match.siteId, booking_id: booking?.id ?? null,
-    entry_type: ENTRY_TYPES.has(entryType) ? entryType : amount < 0 ? 'refund' : 'charge',
+    entry_type: ENTRY_TYPES.has(entryType) ? entryType : (rawAmount !== null && rawAmount < 0) ? 'refund' : 'charge',
     category: CATEGORIES.has(category) ? category : defaultCategory,
-    vendor, date: expenseDate || start, amount, tax: money(rawExpense.tax),
+    vendor, date: expenseDate || start, amount: absAmount, tax: absTax,
     currency: currency(rawExpense.currency ?? booking?.currency), input_method: 'email_sync',
     review_status: match.confirmed ? 'confirmed' : 'needs_review',
     review_reason: match.confirmed ? null : 'Choose the project for this forwarded receipt.',
@@ -357,7 +369,8 @@ async function handleInboundEmail(request: Request): Promise<Response> {
 
   try {
     const { payload, size } = await readBody(request);
-    const token = text(payload.to, 320).toLowerCase().match(/^(?:receipts\+)?(r_[a-f0-9]{24})@in\.flyingqforge\.com$/)?.[1];
+    const configuredDomain = Deno.env.get('INBOUND_DOMAIN') || 'flyingqmail.com';
+    const token = parseInboundRecipientToken(text(payload.to, 320), configuredDomain);
     if (!token) throw new WebhookError(404, 'invalid_recipient');
     const from = emailAddress(text(payload.from, 320));
     const fromDomain = from.match(/^[^\s@<>]+@([a-z\d.-]+)$/)?.[1];

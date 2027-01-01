@@ -1,7 +1,7 @@
 {
-  "version": "1.3.1",
-  "versionCode": 7,
+  "version": "1.3.2",
+  "versionCode": 8,
   "minRequiredVersionCode": 1,
-  "releaseNotes": "Native Android export saving & share sheet for Excel/PDF/backups, labeled Settings tab in phone bottom nav, and no more Google reconnect nags on Android.",
+  "releaseNotes": "Beta rescue & polish: instant offline receipt capture + tap-to-zoom, direct Photo Capture sheet, 1-screen onboarding, Home booking confirmation copy, safe single Export Report flow, Light Mode contrast fix, and fixed @flyingqmail.com forwarding & refund math.",
   "downloadUrl": "https://play.google.com/store/apps/details?id=com.flyingq.sitetrac.app"
 }

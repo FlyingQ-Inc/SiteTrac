@@ -2,14 +2,16 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertTriangle,
-  ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronDown,
   FileDown,
   FileSpreadsheet,
   Loader2,
   Paperclip,
   Plus,
+  Share2,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { createId, db, normalizeVendorKey, nowIso } from '../db/database';
@@ -32,6 +34,7 @@ import {
   type SiteTrip,
 } from '../types/models';
 import { ExpenseDetailSheet } from './ExpenseDetailSheet';
+import { isNativeCapacitorApp } from '../services/share/nativeFileDownload';
 
 export interface ExportReviewSheetProps {
   siteTrip: SiteTrip;
@@ -44,7 +47,13 @@ export interface ExportReviewSheetProps {
 }
 
 type ExportFormat = 'xlsx' | 'pdf' | 'both';
-type Step = 'scope' | 'review' | 'done';
+type Step = 'review' | 'done';
+
+interface ExportedFile {
+  blob: Blob;
+  filename: string;
+  mime: string;
+}
 
 interface PdfDiagnostics {
   missingBlobs: string[];
@@ -92,7 +101,10 @@ const Toggle: React.FC<{ label: string; hint?: string; checked: boolean; onChang
   </label>
 );
 
-/** Two-step pre-export review: choose scope, then check, fix, include or exclude each cost. */
+/**
+ * Pre-export review. Opens straight onto the list of costs with safe defaults (unsubmitted
+ * project costs, notes and cancelled bookings left out). Finer scope lives in "Filter options".
+ */
 export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
   siteTrip,
   sites,
@@ -100,12 +112,14 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
   onNotify,
   onExpenseDeleted,
 }) => {
-  const [step, setStep] = useState<Step>('scope');
+  const [step, setStep] = useState<Step>('review');
+  const [showFilters, setShowFilters] = useState(false);
 
-  // Scope
-  const [start, setStart] = useState(siteTrip.startDate);
-  const [end, setEnd] = useState(siteTrip.endDate);
+  // Scope (safe defaults: every unsubmitted cost on this project, any date)
+  const [start, setStart] = useState('');
+  const [end, setEnd] = useState('');
   const [onlyNew, setOnlyNew] = useState(false);
+  const [onlyUnsubmitted, setOnlyUnsubmitted] = useState(true);
   const [incCosts, setIncCosts] = useState(true);
   const [incMileage, setIncMileage] = useState(true);
   const [incPerDiem, setIncPerDiem] = useState(true);
@@ -139,6 +153,9 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
   const [exportSummary, setExportSummary] = useState<string[]>([]);
   const [diagnostics, setDiagnostics] = useState<PdfDiagnostics | null>(null);
   const [submittedDone, setSubmittedDone] = useState(false);
+  const [exportedFiles, setExportedFiles] = useState<ExportedFile[]>([]);
+  const [shareMsg, setShareMsg] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
 
   const closeRef = useRef<HTMLButtonElement>(null);
 
@@ -192,11 +209,24 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
 
   const lastExportedAt = siteTrip.lastExportedAt;
 
+  const filtersChanged =
+    Boolean(start || end) ||
+    onlyNew ||
+    !onlyUnsubmitted ||
+    !incCosts ||
+    !incMileage ||
+    !incPerDiem ||
+    !incRefunds ||
+    incNotes ||
+    incCancelled ||
+    Object.values(payment).some((v) => !v);
+
   const inScope = useMemo(() => {
     return expenses.filter((e) => {
       if (forceIncluded.has(e.id)) return true;
       if (start && e.date < start) return false;
       if (end && e.date > end) return false;
+      if (onlyUnsubmitted && e.submittedAt) return false;
       if (onlyNew && lastExportedAt && e.createdAt <= lastExportedAt && e.updatedAt <= lastExportedAt) {
         return false;
       }
@@ -206,7 +236,7 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
       if (isPerDiem(e)) return incPerDiem;
       return incCosts;
     });
-  }, [expenses, forceIncluded, start, end, onlyNew, lastExportedAt, payment, incRefunds, incMileage, incPerDiem, incCosts]);
+  }, [expenses, forceIncluded, start, end, onlyUnsubmitted, onlyNew, lastExportedAt, payment, incRefunds, incMileage, incPerDiem, incCosts]);
 
   const outsideRange = useMemo(
     () => expenses.filter((e) => (start && e.date < start) || (end && e.date > end)).length,
@@ -292,6 +322,7 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
     setError(null);
     setDiagnostics(null);
     const summary: string[] = [];
+    const files: ExportedFile[] = [];
     try {
       const ids = selected.map((e) => e.id);
       const includeIds = new Set(ids);
@@ -317,7 +348,13 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
           includeCancelledBookings: incCancelled,
         };
         const blob = await exportJobExpensesToXlsxBlob(xlsxInput);
-        await triggerBlobDownload(blob, `${safeName}_Expenses_${rangeStart ?? siteTrip.startDate}_to_${rangeEnd ?? siteTrip.endDate}.xlsx`);
+        const xlsxName = `${safeName}_Expenses_${rangeStart ?? siteTrip.startDate}_to_${rangeEnd ?? siteTrip.endDate}.xlsx`;
+        await triggerBlobDownload(blob, xlsxName);
+        files.push({
+          blob,
+          filename: xlsxName,
+          mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        });
         summary.push(`Excel report with ${selected.length} cost${selected.length === 1 ? '' : 's'}.`);
       }
 
@@ -346,7 +383,9 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
           includeProjectNotes: incNotes,
         };
         const res = await exportExpensePacketPdfBlob(pdfInput);
-        await triggerBlobDownload(res.blob, buildExpensePacketFilename(siteTrip));
+        const pdfName = buildExpensePacketFilename(siteTrip);
+        await triggerBlobDownload(res.blob, pdfName);
+        files.push({ blob: res.blob, filename: pdfName, mime: 'application/pdf' });
         summary.push(`PDF packet, ${res.pageCount} pages with ${res.attachedCount} attached file(s).`);
         const diag = (res as { diagnostics?: PdfDiagnostics }).diagnostics;
         if (
@@ -361,12 +400,48 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
       await db.siteTrips.update(siteTrip.id, { lastExportedAt: ts, updatedAt: ts });
       setExportedIds(ids);
       setExportSummary(summary);
+      setExportedFiles(files);
+      setShareMsg(null);
       setStep('done');
       onNotify?.(`Exported ${selected.length} cost${selected.length === 1 ? '' : 's'}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Export failed.');
     } finally {
       setExporting(false);
+    }
+  };
+
+  const shareReport = async () => {
+    if (exportedFiles.length === 0) return;
+    setSharing(true);
+    setShareMsg(null);
+    try {
+      if (isNativeCapacitorApp()) {
+        // Native: the Android share sheet offers Email, Drive, Files, and more.
+        for (const f of exportedFiles) await triggerBlobDownload(f.blob, f.filename);
+        return;
+      }
+      const shareFiles = exportedFiles.map((f) => new File([f.blob], f.filename, { type: f.mime }));
+      const nav = navigator as Navigator & { canShare?: (data: ShareData) => boolean };
+      if (typeof nav.share === 'function' && nav.canShare?.({ files: shareFiles })) {
+        try {
+          await nav.share({
+            title: `${siteTrip.siteName} expense report`,
+            text: `Expense report for ${siteTrip.siteName}`,
+            files: shareFiles,
+          });
+        } catch (err) {
+          // Closing the share sheet is not an error
+          if (!(err instanceof DOMException && err.name === 'AbortError')) throw err;
+        }
+        return;
+      }
+      for (const f of exportedFiles) await triggerBlobDownload(f.blob, f.filename);
+      setShareMsg('Downloaded again. Attach the file from your Downloads folder to an email.');
+    } catch (err) {
+      setShareMsg(err instanceof Error ? err.message : 'Could not open sharing on this device.');
+    } finally {
+      setSharing(false);
     }
   };
 
@@ -394,26 +469,11 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
         <div className="flex max-h-[94vh] w-full max-w-2xl flex-col rounded-t-3xl border-t border-slate-800 bg-slate-900 shadow-2xl sm:rounded-3xl sm:border">
           {/* Header */}
           <div className="flex items-center justify-between gap-3 border-b border-slate-800 px-5 py-3">
-            <div className="flex min-w-0 items-center gap-2">
-              {step === 'review' && (
-                <button
-                  type="button"
-                  onClick={() => setStep('scope')}
-                  className="flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-slate-800 text-slate-300 hover:bg-slate-800"
-                  aria-label="Back to scope"
-                >
-                  <ArrowLeft className="h-4 w-4" />
-                </button>
-              )}
-              <div className="min-w-0">
-                <h2 className="truncate text-lg font-bold text-white">
-                  {step === 'scope' ? 'Export: what to include' : step === 'review' ? 'Review costs' : 'Export done'}
-                </h2>
-                <p className="truncate text-xs text-slate-400">
-                  {siteTrip.siteName}
-                  {step !== 'done' ? ` · Step ${step === 'scope' ? 1 : 2} of 2` : ''}
-                </p>
-              </div>
+            <div className="min-w-0">
+              <h2 className="truncate text-lg font-bold text-white">
+                {step === 'review' ? 'Export Report' : 'Export done'}
+              </h2>
+              <p className="truncate text-xs text-slate-400">{siteTrip.siteName}</p>
             </div>
             <button
               ref={closeRef}
@@ -428,109 +488,8 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
 
           {/* Body */}
           <div className="flex-1 overflow-y-auto px-5 py-4">
-            {step === 'scope' && (
-              <div className="space-y-5">
-                <section>
-                  <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Dates</h3>
-                  <div className="grid grid-cols-2 gap-3">
-                    <label className="text-xs text-slate-400">
-                      From
-                      <input type="date" value={start} onChange={(e) => setStart(e.target.value)} className={`${INPUT} mt-1`} />
-                    </label>
-                    <label className="text-xs text-slate-400">
-                      To
-                      <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} className={`${INPUT} mt-1`} />
-                    </label>
-                  </div>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStart(siteTrip.startDate);
-                        setEnd(siteTrip.endDate);
-                      }}
-                      className="min-h-9 rounded-full border border-slate-700 px-3 text-xs text-slate-200 hover:bg-slate-800"
-                    >
-                      Project dates
-                    </button>
-                    {expenses.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setStart(expenses[0].date < siteTrip.startDate ? expenses[0].date : siteTrip.startDate);
-                          const last = expenses[expenses.length - 1].date;
-                          setEnd(last > siteTrip.endDate ? last : siteTrip.endDate);
-                        }}
-                        className="min-h-9 rounded-full border border-slate-700 px-3 text-xs text-slate-200 hover:bg-slate-800"
-                      >
-                        All dates
-                      </button>
-                    )}
-                    {lastExportedAt && (
-                      <button
-                        type="button"
-                        aria-pressed={onlyNew}
-                        onClick={() => setOnlyNew((v) => !v)}
-                        className={`min-h-9 rounded-full border px-3 text-xs ${
-                          onlyNew ? 'border-sky-500 bg-sky-500/20 text-sky-200' : 'border-slate-700 text-slate-200 hover:bg-slate-800'
-                        }`}
-                      >
-                        Only new since last export ({new Date(lastExportedAt).toLocaleDateString()})
-                      </button>
-                    )}
-                  </div>
-                  {outsideRange > 0 && (
-                    <p className="mt-2 text-xs text-amber-300">
-                      {outsideRange} cost{outsideRange === 1 ? ' falls' : 's fall'} outside these dates and will be left out.
-                    </p>
-                  )}
-                </section>
-
-                <section className="divide-y divide-slate-800 rounded-xl border border-slate-800 px-3">
-                  <Toggle label="Costs" hint="Receipts, fuel, lodging, meals, and fees" checked={incCosts} onChange={setIncCosts} />
-                  <Toggle label="Mileage" checked={incMileage} onChange={setIncMileage} />
-                  <Toggle label="Per diem" checked={incPerDiem} onChange={setIncPerDiem} />
-                  <Toggle label="Refunds and credits" checked={incRefunds} onChange={setIncRefunds} />
-                </section>
-
-                <section>
-                  <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Paid with</h3>
-                  <div className="flex flex-wrap gap-2">
-                    {(Object.keys(PAYMENT_SOURCE_LABELS) as PaymentSource[]).map((ps) => (
-                      <button
-                        key={ps}
-                        type="button"
-                        aria-pressed={payment[ps]}
-                        onClick={() => setPayment((p) => ({ ...p, [ps]: !p[ps] }))}
-                        className={`min-h-10 rounded-full border px-3 text-sm ${
-                          payment[ps] ? 'border-sky-500 bg-sky-500/20 text-sky-200' : 'border-slate-700 text-slate-400'
-                        }`}
-                      >
-                        {payment[ps] && <Check className="mr-1 inline h-3.5 w-3.5" />}
-                        {PAYMENT_SOURCE_LABELS[ps]}
-                      </button>
-                    ))}
-                  </div>
-                </section>
-
-                <section className="divide-y divide-slate-800 rounded-xl border border-slate-800 px-3">
-                  <Toggle
-                    label="Include project notes"
-                    hint="Off by default. Notes can hold gate codes and site access details."
-                    checked={incNotes}
-                    onChange={setIncNotes}
-                  />
-                  <Toggle label="Include cancelled bookings" checked={incCancelled} onChange={setIncCancelled} />
-                  {format !== 'xlsx' && (
-                    <Toggle
-                      label="Attach other project files to the PDF"
-                      hint="Hotel folios and PDFs that are not linked to a cost"
-                      checked={incStandaloneDocs}
-                      onChange={setIncStandaloneDocs}
-                    />
-                  )}
-                </section>
-
+            {step === 'review' && (
+              <div className="space-y-3">
                 <section>
                   <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Format</h3>
                   <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-slate-950 p-1">
@@ -555,11 +514,140 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
                     ))}
                   </div>
                 </section>
-              </div>
-            )}
 
-            {step === 'review' && (
-              <div className="space-y-3">
+                <div className="rounded-xl border border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setShowFilters((v) => !v)}
+                    aria-expanded={showFilters}
+                    aria-controls="export-filter-options"
+                    className="flex min-h-12 w-full items-center justify-between gap-2 px-3 text-left"
+                  >
+                    <span className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                      <SlidersHorizontal className="h-4 w-4 text-sky-300" />
+                      Filter options
+                      {filtersChanged && (
+                        <span className="rounded bg-sky-500/20 px-1.5 text-[10px] font-semibold text-sky-200">Changed</span>
+                      )}
+                    </span>
+                    <span className="flex items-center gap-2 text-xs text-slate-400">
+                      {!filtersChanged && 'Unsubmitted costs, any date'}
+                      <ChevronDown className={`h-4 w-4 transition ${showFilters ? 'rotate-180' : ''}`} />
+                    </span>
+                  </button>
+                  {showFilters && (
+                    <div id="export-filter-options" className="border-t border-slate-800 px-3 py-3">
+                <div className="space-y-5">
+                  <section>
+                    <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Dates</h3>
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="text-xs text-slate-400">
+                        From
+                        <input type="date" value={start} onChange={(e) => setStart(e.target.value)} className={`${INPUT} mt-1`} />
+                      </label>
+                      <label className="text-xs text-slate-400">
+                        To
+                        <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} className={`${INPUT} mt-1`} />
+                      </label>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStart(siteTrip.startDate);
+                          setEnd(siteTrip.endDate);
+                        }}
+                        className="min-h-9 rounded-full border border-slate-700 px-3 text-xs text-slate-200 hover:bg-slate-800"
+                      >
+                        Project dates
+                      </button>
+                      {(start || end) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStart('');
+                            setEnd('');
+                          }}
+                          className="min-h-9 rounded-full border border-slate-700 px-3 text-xs text-slate-200 hover:bg-slate-800"
+                        >
+                          All dates
+                        </button>
+                      )}
+                      {lastExportedAt && (
+                        <button
+                          type="button"
+                          aria-pressed={onlyNew}
+                          onClick={() => setOnlyNew((v) => !v)}
+                          className={`min-h-9 rounded-full border px-3 text-xs ${
+                            onlyNew ? 'border-sky-500 bg-sky-500/20 text-sky-200' : 'border-slate-700 text-slate-200 hover:bg-slate-800'
+                          }`}
+                        >
+                          Only new since last export ({new Date(lastExportedAt).toLocaleDateString()})
+                        </button>
+                      )}
+                    </div>
+                    {outsideRange > 0 && (
+                      <p className="mt-2 text-xs text-amber-300">
+                        {outsideRange} cost{outsideRange === 1 ? ' falls' : 's fall'} outside these dates and will be left out.
+                      </p>
+                    )}
+                  </section>
+
+                  <section className="divide-y divide-slate-800 rounded-xl border border-slate-800 px-3">
+                    <Toggle label="Costs" hint="Receipts, fuel, lodging, meals, and fees" checked={incCosts} onChange={setIncCosts} />
+                    <Toggle label="Mileage" checked={incMileage} onChange={setIncMileage} />
+                    <Toggle label="Per diem" checked={incPerDiem} onChange={setIncPerDiem} />
+                    <Toggle label="Refunds and credits" checked={incRefunds} onChange={setIncRefunds} />
+                  </section>
+
+                  <section>
+                    <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Paid with</h3>
+                    <div className="flex flex-wrap gap-2">
+                      {(Object.keys(PAYMENT_SOURCE_LABELS) as PaymentSource[]).map((ps) => (
+                        <button
+                          key={ps}
+                          type="button"
+                          aria-pressed={payment[ps]}
+                          onClick={() => setPayment((p) => ({ ...p, [ps]: !p[ps] }))}
+                          className={`min-h-10 rounded-full border px-3 text-sm ${
+                            payment[ps] ? 'border-sky-500 bg-sky-500/20 text-sky-200' : 'border-slate-700 text-slate-400'
+                          }`}
+                        >
+                          {payment[ps] && <Check className="mr-1 inline h-3.5 w-3.5" />}
+                          {PAYMENT_SOURCE_LABELS[ps]}
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+
+                  <section className="divide-y divide-slate-800 rounded-xl border border-slate-800 px-3">
+                    <Toggle
+                      label="Only costs not yet submitted"
+                      hint="On by default so you never send the same cost twice."
+                      checked={onlyUnsubmitted}
+                      onChange={setOnlyUnsubmitted}
+                    />
+                    <Toggle
+                      label="Include project notes"
+                      hint="Off by default. Notes can hold gate codes and site access details."
+                      checked={incNotes}
+                      onChange={setIncNotes}
+                    />
+                    <Toggle label="Include cancelled bookings" checked={incCancelled} onChange={setIncCancelled} />
+                    {format !== 'xlsx' && (
+                      <Toggle
+                        label="Attach other project files to the PDF"
+                        hint="Hotel folios and PDFs that are not linked to a cost"
+                        checked={incStandaloneDocs}
+                        onChange={setIncStandaloneDocs}
+                      />
+                    )}
+                  </section>
+
+                </div>
+                    </div>
+                  )}
+                </div>
                 {issueTotal > 0 ? (
                   <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200">
                     <p className="flex items-center gap-2 font-semibold">
@@ -611,7 +699,7 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
 
                 {visible.length === 0 ? (
                   <p className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-sm text-slate-400">
-                    No costs match. Go back and widen the dates or turn on more types.
+                    No costs match. Open Filter options to widen the dates or turn on more types.
                   </p>
                 ) : (
                   <ul className="divide-y divide-slate-800 rounded-xl border border-slate-800">
@@ -758,6 +846,20 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
                     ))}
                   </ul>
                 </div>
+                {exportedFiles.length > 0 && (
+                  <div>
+                    <button
+                      type="button"
+                      disabled={sharing}
+                      onClick={() => void shareReport()}
+                      className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-sky-600 text-base font-bold text-white hover:bg-sky-500 disabled:opacity-50"
+                    >
+                      {sharing ? <Loader2 className="h-5 w-5 animate-spin" /> : <Share2 className="h-5 w-5" />}
+                      Share / Email Report
+                    </button>
+                    {shareMsg && <p className="mt-2 text-xs text-slate-300">{shareMsg}</p>}
+                  </div>
+                )}
                 {diagnostics && (
                   <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200">
                     <p className="flex items-center gap-2 font-semibold">
@@ -801,18 +903,6 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
           {/* Footer */}
           <div className="border-t border-slate-800 bg-slate-900 px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
             {error && <p className="mb-2 text-sm text-rose-300">{error}</p>}
-            {step === 'scope' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setError(null);
-                  setStep('review');
-                }}
-                className="min-h-12 w-full rounded-xl bg-sky-600 text-base font-bold text-white hover:bg-sky-500"
-              >
-                Next: review {inScope.length} cost{inScope.length === 1 ? '' : 's'}
-              </button>
-            )}
             {step === 'review' && (
               <>
                 <div className="mb-2 grid grid-cols-2 gap-x-4 gap-y-0.5 text-xs text-slate-400 sm:grid-cols-4">
@@ -850,7 +940,7 @@ export const ExportReviewSheet: React.FC<ExportReviewSheetProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-12 w-full rounded-xl bg-sky-600 text-base font-bold text-white hover:bg-sky-500"
+                className="min-h-12 w-full rounded-xl border border-slate-700 text-base font-bold text-slate-100 hover:bg-slate-800"
               >
                 Done
               </button>

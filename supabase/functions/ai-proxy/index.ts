@@ -280,6 +280,10 @@ interface ProxyRequestBody {
   };
 }
 
+function escapeUntrusted(value: string): string {
+  return value.replace(/<\/?UNTRUSTED_INPUT>/gi, '[TAG]');
+}
+
 function buildPartsForTask(body: ProxyRequestBody): {
   parts: Array<Record<string, unknown>>;
   inputBytes: number;
@@ -302,7 +306,7 @@ function buildPartsForTask(body: ProxyRequestBody): {
   }
 
   if (body.task === 'voice_command') {
-    const safeText = body.text ? body.text.slice(0, LIMITS.maxVoiceTextChars) : '';
+    const safeText = body.text ? escapeUntrusted(body.text.slice(0, LIMITS.maxVoiceTextChars)) : '';
     const activeProject = clampText(ctx.activeProjectName, 80) || '(none)';
     const prompt = `Today's date is ${today}.
 Currently open project: ${activeProject}.
@@ -355,7 +359,7 @@ ${safeText ? `\n<UNTRUSTED_INPUT>\n${safeText}\n</UNTRUSTED_INPUT>` : ''}`;
   }
 
   if (body.task === 'expense') {
-    const safeText = body.text ? body.text.slice(0, LIMITS.maxExpenseTextChars) : '';
+    const safeText = body.text ? escapeUntrusted(body.text.slice(0, LIMITS.maxExpenseTextChars)) : '';
     const prompt = `Today's date is ${today}.
 Convert the expense note inside <UNTRUSTED_INPUT> (or audio) into ONLY valid JSON:
 {
@@ -420,7 +424,7 @@ ${safeText ? `\n<UNTRUSTED_INPUT>\n${safeText}\n</UNTRUSTED_INPUT>` : ''}`;
   }
 
   if (body.task === 'keep_note') {
-    const safeText = (body.text || '').slice(0, LIMITS.maxEmailBodyChars);
+    const safeText = escapeUntrusted((body.text || '').slice(0, LIMITS.maxEmailBodyChars));
     const prompt = `Today's date is ${today}.
 Extract EVERY expense item inside <UNTRUSTED_INPUT> and return ONLY valid JSON:
 {
@@ -446,11 +450,11 @@ ${safeText}
   }
 
   // task === 'email'
-  const safeBody = (body.text || '').slice(0, LIMITS.maxEmailBodyChars);
-  const subject = clampText(ctx.emailSubject, 200) || '';
-  const from = clampText(ctx.emailFrom, 150) || '';
-  const receivedAt = clampText(ctx.emailReceivedAt, 40) || '';
-  const activeContext = (ctx.activeBookingSummary || '').slice(0, 1500) || '(none)';
+  const safeBody = escapeUntrusted((body.text || '').slice(0, LIMITS.maxEmailBodyChars));
+  const subject = escapeUntrusted(clampText(ctx.emailSubject, 200) || '');
+  const from = escapeUntrusted(clampText(ctx.emailFrom, 150) || '');
+  const receivedAt = escapeUntrusted(clampText(ctx.emailReceivedAt, 40) || '');
+  const activeContext = escapeUntrusted((ctx.activeBookingSummary || '').slice(0, 1500) || '(none)');
 
   const prompt = `Extract travel booking / modification / cancellation OR general expense receipt data from the untrusted email inside <UNTRUSTED_INPUT> (and any attached PDF folio).
 
@@ -577,19 +581,22 @@ Deno.serve(async (req: Request) => {
     }
 
     // 3. Server-side pre-flight jailbreak & off-topic check for interactive tasks
+    // Rate-limited atomically via reserve_ai_proxy_quota to prevent blocked-row DB flooding.
     if (
       (body.task === 'voice_command' || body.task === 'expense') &&
       body.text &&
       isOffTopicOrJailbreak(body.text)
     ) {
-      await admin.from('ai_usage_logs').insert({
-        user_id: userId,
-        task: body.task,
-        model: geminiModel,
-        input_bytes: body.text.length,
-        output_tokens: 0,
-        blocked: true,
+      const { data: blockedRes } = await admin.rpc('reserve_ai_proxy_quota', {
+        p_user_id: userId,
+        p_task: body.task,
+        p_model: geminiModel,
+        p_input_bytes: body.text.length,
+        p_blocked: true,
       });
+      if (blockedRes && blockedRes.allowed === false) {
+        return jsonResponse({ error: 'Rate limit reached. Wait a few seconds and try again.' }, 429);
+      }
       if (body.task === 'voice_command') {
         return jsonResponse({
           result: {
@@ -603,51 +610,92 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: SAFE_OUT_OF_SCOPE_MESSAGE }, 400);
     }
 
-    // 4. Enforce per-user server-side quotas (per-minute + monthly)
-    const { data: quotaRow } = await admin
-      .from('user_quotas')
-      .select('monthly_ai_limit, per_minute_ai_limit, plan')
-      .eq('user_id', userId)
-      .maybeSingle();
-
-    const monthlyLimit = quotaRow?.monthly_ai_limit ?? 300;
-    const perMinuteLimit = quotaRow?.per_minute_ai_limit ?? 12;
-
-    const now = new Date();
-    const oneMinuteAgo = new Date(now.getTime() - 60_000).toISOString();
-    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
-
-    const [{ count: minuteCount }, { count: monthCount }] = await Promise.all([
-      admin
-        .from('ai_usage_logs')
-        .select('id', { count: 'exact', head: true })
-        .eq('user_id', userId)
-        .eq('blocked', false)
-        .gte('created_at', oneMinuteAgo),
-      admin
-        .from('ai_usage_logs')
-        .select('id', { count: 'exact', head: true })
-        .eq('user_id', userId)
-        .eq('blocked', false)
-        .gte('created_at', monthStart),
-    ]);
-
-    if ((minuteCount ?? 0) >= perMinuteLimit) {
-      return jsonResponse(
-        { error: `Rate limit reached (${perMinuteLimit}/min). Wait a few seconds and try again.` },
-        429,
-      );
-    }
-    if ((monthCount ?? 0) >= monthlyLimit) {
-      return jsonResponse(
-        { error: `Monthly AI quota reached (${monthlyLimit} parses/month).` },
-        429,
-      );
-    }
-
-    // 5. Build prompt server-side and call Gemini with hard maxOutputTokens
+    // 4. Build prompt server-side first so exact inputBytes are reserved atomically
     const { parts, inputBytes } = buildPartsForTask(body);
     const maxOutputTokens = LIMITS.maxOutputTokens[body.task];
+
+    // 5. Enforce per-user server-side quotas atomically (closes parallel TOCTOU race)
+    let reservedUsageId: number | null = null;
+    let monthlyUsed = 1;
+    let monthlyLimit = 300;
+    const { data: rpcQuota, error: rpcError } = await admin.rpc('reserve_ai_proxy_quota', {
+      p_user_id: userId,
+      p_task: body.task,
+      p_model: geminiModel,
+      p_input_bytes: inputBytes,
+      p_blocked: false,
+    });
+
+    if (!rpcError && rpcQuota && typeof rpcQuota === 'object') {
+      const q = rpcQuota as {
+        allowed?: boolean;
+        reason?: string;
+        usage_id?: number;
+        monthly_used?: number;
+        monthly_limit?: number;
+        per_minute_limit?: number;
+      };
+      monthlyLimit = q.monthly_limit ?? 300;
+      if (!q.allowed) {
+        if (q.reason === 'monthly_quota') {
+          return jsonResponse(
+            { error: `Monthly AI quota reached (${monthlyLimit} parses/month).` },
+            429,
+          );
+        }
+        return jsonResponse(
+          { error: `Rate limit reached (${q.per_minute_limit ?? 12}/min). Wait a few seconds and try again.` },
+          429,
+        );
+      }
+      reservedUsageId = typeof q.usage_id === 'number' ? q.usage_id : null;
+      monthlyUsed = q.monthly_used ?? 1;
+    } else {
+      // Fallback if atomic RPC migration is not yet applied on remote DB
+      const { data: quotaRow } = await admin
+        .from('user_quotas')
+        .select('monthly_ai_limit, per_minute_ai_limit, plan')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      monthlyLimit = quotaRow?.monthly_ai_limit ?? 300;
+      const perMinuteLimit = quotaRow?.per_minute_ai_limit ?? 12;
+
+      const now = new Date();
+      const oneMinuteAgo = new Date(now.getTime() - 60_000).toISOString();
+      const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+
+      const [{ count: minuteCount }, { count: monthCount }] = await Promise.all([
+        admin
+          .from('ai_usage_logs')
+          .select('id', { count: 'exact', head: true })
+          .eq('user_id', userId)
+          .eq('blocked', false)
+          .gte('created_at', oneMinuteAgo),
+        admin
+          .from('ai_usage_logs')
+          .select('id', { count: 'exact', head: true })
+          .eq('user_id', userId)
+          .eq('blocked', false)
+          .gte('created_at', monthStart),
+      ]);
+
+      if ((minuteCount ?? 0) >= perMinuteLimit) {
+        return jsonResponse(
+          { error: `Rate limit reached (${perMinuteLimit}/min). Wait a few seconds and try again.` },
+          429,
+        );
+      }
+      if ((monthCount ?? 0) >= monthlyLimit) {
+        return jsonResponse(
+          { error: `Monthly AI quota reached (${monthlyLimit} parses/month).` },
+          429,
+        );
+      }
+      monthlyUsed = (monthCount ?? 0) + 1;
+    }
+
+    // 6. Call Gemini with hard maxOutputTokens
     const { parsed, outputTokens, usedModel } = await callUpstreamGemini(
       parts,
       maxOutputTokens,
@@ -655,7 +703,7 @@ Deno.serve(async (req: Request) => {
       geminiModel,
     );
 
-    // 6. Post-transcription jailbreak & prose check for voice_command
+    // 7. Post-transcription jailbreak & prose check for voice_command
     let finalResult = parsed;
     let blocked = false;
     if (body.task === 'voice_command' && parsed && typeof parsed === 'object') {
@@ -674,21 +722,29 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // 7. Record usage in Postgres
-    await admin.from('ai_usage_logs').insert({
-      user_id: userId,
-      task: body.task,
-      model: usedModel,
-      input_bytes: inputBytes,
-      output_tokens: outputTokens,
-      blocked,
-    });
+    // 8. Finalize reserved usage row (or insert in fallback mode)
+    if (reservedUsageId !== null) {
+      await admin
+        .from('ai_usage_logs')
+        .update({ model: usedModel, output_tokens: outputTokens, blocked })
+        .eq('user_id', userId)
+        .eq('id', reservedUsageId);
+    } else {
+      await admin.from('ai_usage_logs').insert({
+        user_id: userId,
+        task: body.task,
+        model: usedModel,
+        input_bytes: inputBytes,
+        output_tokens: outputTokens,
+        blocked,
+      });
+    }
 
     return jsonResponse({
       result: finalResult,
       model: usedModel,
       quota: {
-        monthlyUsed: (monthCount ?? 0) + (blocked ? 0 : 1),
+        monthlyUsed: Math.max(0, monthlyUsed - (blocked ? 1 : 0)),
         monthlyLimit,
       },
     });

@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  ping:
+  ping-sitetrac:
     runs-on: ubuntu-latest
     steps:
       - name: Ping SiteTrac Supabase (app_releases)
@@ -25,6 +25,9 @@ jobs:
           echo "SiteTrac Supabase HTTP=${code}"
           test "${code}" -eq 200
 
+  ping-ghostroute:
+    runs-on: ubuntu-latest
+    steps:
       - name: Ping Ghost Route Supabase (profiles)
         env:
           SUPABASE_URL: ${{ secrets.GHOSTROUTE_SUPABASE_URL }}

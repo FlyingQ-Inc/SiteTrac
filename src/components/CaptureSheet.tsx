@@ -1,14 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ArrowLeft,
-  Calculator,
-  Car,
-  Mic,
-  NotebookPen,
-  Receipt,
-  Type,
-  X,
-} from 'lucide-react';
+import { Calculator, Camera, Car, Mic, NotebookPen, Type, X } from 'lucide-react';
 import { ExpenseCapturePanel } from './ExpenseCapturePanel';
 import { isCurrentSiteTrip, UNCLASSIFIED_SITE_ID, type SiteTrip } from '../types/models';
 
@@ -33,16 +24,9 @@ interface CaptureSheetProps {
   onOpenNotes: (siteId: string) => void;
 }
 
-const PANEL_TITLES: Record<PanelMode, string> = {
-  image: 'Receipt',
-  text: 'Quick cost',
-  mileage: 'Mileage',
-  per_diem: 'Per diem',
-};
-
 /**
- * One place to add anything to a project. Replaces the floating mic and the
- * scattered "log a cost" entry points. Receipt is the first choice.
+ * One place to add anything to a project. Opens straight into a receipt photo, with
+ * compact mode pills to switch to Quick cost, Voice, Mileage, or Per diem.
  */
 export const CaptureSheet: React.FC<CaptureSheetProps> = ({
   sites,
@@ -64,7 +48,7 @@ export const CaptureSheet: React.FC<CaptureSheetProps> = ({
   const [explicitId, setExplicitId] = useState<string | undefined>(
     openProjectId && openProjectId === defaultSiteId ? openProjectId : undefined,
   );
-  const [panel, setPanel] = useState<PanelMode | null>(null);
+  const [panel, setPanel] = useState<PanelMode>('image');
   const [dirty, setDirty] = useState(false);
   const heroId = sites.find((s) => isCurrentSiteTrip(s))?.id;
 
@@ -93,6 +77,8 @@ export const CaptureSheet: React.FC<CaptureSheetProps> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // The receipt zoom viewer handles its own Escape.
+      if (document.querySelector('[data-receipt-zoom]')) return;
       if (e.key === 'Escape') requestClose();
       // Keep Tab inside the sheet
       if (e.key === 'Tab' && dialogRef.current) {
@@ -115,26 +101,33 @@ export const CaptureSheet: React.FC<CaptureSheetProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [requestClose]);
 
-  const tiles: Array<{
+  const switchPanel = (next: PanelMode) => {
+    if (next === panel) return;
+    if (!confirmDiscard()) return;
+    setDirty(false);
+    setPanel(next);
+  };
+
+  const pills: Array<{
     id: string;
     label: string;
     Icon: React.ComponentType<{ className?: string }>;
-    color: string;
+    active: boolean;
     onClick: () => void;
-    disabled?: boolean;
   }> = [
-    { id: 'voice', label: 'Voice', Icon: Mic, color: 'text-sky-400', onClick: () => onVoice(site ? site.id : null) },
-    { id: 'text', label: 'Quick cost', Icon: Type, color: 'text-slate-300', onClick: () => setPanel('text') },
+    { id: 'image', label: 'Photo', Icon: Camera, active: panel === 'image', onClick: () => switchPanel('image') },
+    { id: 'text', label: 'Quick Cost', Icon: Type, active: panel === 'text', onClick: () => switchPanel('text') },
     {
-      id: 'note',
-      label: 'Note',
-      Icon: NotebookPen,
-      color: 'text-slate-300',
-      onClick: () => site && onOpenNotes(site.id),
-      disabled: isUnsorted,
+      id: 'voice',
+      label: 'Voice',
+      Icon: Mic,
+      active: false,
+      onClick: () => {
+        if (confirmDiscard()) onVoice(site ? site.id : null);
+      },
     },
-    { id: 'mileage', label: 'Mileage', Icon: Car, color: 'text-amber-300', onClick: () => setPanel('mileage') },
-    { id: 'per_diem', label: 'Per diem', Icon: Calculator, color: 'text-emerald-400', onClick: () => setPanel('per_diem') },
+    { id: 'mileage', label: 'Mileage', Icon: Car, active: panel === 'mileage', onClick: () => switchPanel('mileage') },
+    { id: 'per_diem', label: 'Per Diem', Icon: Calculator, active: panel === 'per_diem', onClick: () => switchPanel('per_diem') },
   ];
 
   return (
@@ -151,23 +144,7 @@ export const CaptureSheet: React.FC<CaptureSheetProps> = ({
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-700 sm:hidden" />
 
         <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2">
-            {panel && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (!confirmDiscard()) return;
-                  setDirty(false);
-                  setPanel(null);
-                }}
-                className="rounded-xl border border-slate-800 p-2.5 text-slate-300 hover:bg-slate-800"
-                aria-label="Back to capture choices"
-              >
-                <ArrowLeft className="h-4 w-4" />
-              </button>
-            )}
-            <h2 className="text-lg font-bold text-white">{panel ? PANEL_TITLES[panel] : 'Capture'}</h2>
-          </div>
+          <h2 className="text-lg font-bold text-white">Capture</h2>
           <button
             ref={closeRef}
             type="button"
@@ -198,68 +175,67 @@ export const CaptureSheet: React.FC<CaptureSheetProps> = ({
           </select>
         </label>
 
-        {panel ? (
-          <div className="mt-4">
-            <ExpenseCapturePanel
-              key={panel}
-              siteTripId={siteId}
-              siteNames={allSiteNames}
-              sites={sites}
-              projectStartDate={site?.startDate}
-              projectEndDate={site?.endDate}
-              initialMode={panel}
-              embedded
-              explicitProjectId={explicitId}
-              heroProjectId={heroId}
-              onSiteChange={(id) => {
-                setChosenId(id);
-                setExplicitId(id === UNCLASSIFIED_SITE_ID ? undefined : id);
-              }}
-              onDirtyChange={setDirty}
-              onDone={() => {
-                setDirty(false);
-                onClose();
-              }}
-            />
-          </div>
-        ) : (
-          <div className="mt-4 space-y-3">
+        <div
+          role="tablist"
+          aria-label="Capture mode"
+          className="-mx-1 mt-3 flex gap-1.5 overflow-x-auto px-1 pb-1"
+        >
+          {pills.map(({ id, label, Icon, active, onClick }) => (
             <button
+              key={id}
               type="button"
-              onClick={() => setPanel('image')}
-              className="flex w-full items-center gap-4 rounded-2xl bg-sky-600 p-4 text-left text-white shadow-xs hover:bg-sky-500"
+              role="tab"
+              aria-selected={active}
+              onClick={onClick}
+              className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-sm font-semibold transition ${
+                active
+                  ? 'border-sky-500 bg-sky-600 text-white'
+                  : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-slate-600'
+              }`}
             >
-              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-black/15">
-                <Receipt className="h-6 w-6" />
-              </span>
-              <span>
-                <span className="block text-base font-bold">Receipt</span>
-                <span className="block text-sm text-white/85">
-                  Snap a photo or pick a PDF. Vendor, total, and date are filled in for you.
-                </span>
-              </span>
+              <Icon className="h-4 w-4" />
+              {label}
             </button>
+          ))}
+        </div>
 
-            <div className="grid grid-cols-3 gap-2.5">
-              {tiles.map(({ id, label, Icon, color, onClick, disabled }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={onClick}
-                  disabled={disabled}
-                  className="flex min-h-20 flex-col items-center justify-center gap-2 rounded-2xl border border-slate-800 bg-slate-950 px-2 py-3 text-sm font-semibold text-slate-100 hover:border-slate-700 disabled:opacity-40"
-                >
-                  <Icon className={`h-6 w-6 ${color}`} />
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <p className="text-center text-xs text-slate-400">
-              Everything files to the project above. You can change it any time, even after a receipt is read.
-            </p>
-          </div>
+        {!isUnsorted && site && (
+          <button
+            type="button"
+            onClick={() => {
+              if (confirmDiscard()) onOpenNotes(site.id);
+            }}
+            className="mt-1 inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-slate-400 hover:text-slate-200"
+          >
+            <NotebookPen className="h-4 w-4" />
+            Add a note to {site.siteName} instead
+          </button>
         )}
+
+        <div className="mt-3">
+          <ExpenseCapturePanel
+            key={panel}
+            siteTripId={siteId}
+            siteNames={allSiteNames}
+            sites={sites}
+            projectStartDate={site?.startDate}
+            projectEndDate={site?.endDate}
+            initialMode={panel}
+            embedded
+            explicitProjectId={explicitId}
+            heroProjectId={heroId}
+            onSiteChange={(id) => {
+              setChosenId(id);
+              setExplicitId(id === UNCLASSIFIED_SITE_ID ? undefined : id);
+            }}
+            onDirtyChange={setDirty}
+            onDone={() => {
+              setDirty(false);
+              onClose();
+            }}
+          />
+        </div>
+
       </div>
     </div>
   );

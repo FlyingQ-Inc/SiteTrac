@@ -290,7 +290,7 @@ export async function loadSampleWorkTravelData(database: SiteTracDB = db): Promi
       currency: 'USD',
       inputMethod: 'email_sync',
       reviewStatus: 'needs_review',
-      reviewReason: 'Booking DL84K2 modified — fare increased by $50.00. Confirm charge.',
+      reviewReason: 'Booking DL84K2 modified - fare increased by $50.00. Confirm charge.',
       notes: 'Auto-detected from schedule change email',
       createdAt: ts,
       updatedAt: ts,
@@ -324,7 +324,7 @@ export async function loadSampleWorkTravelData(database: SiteTracDB = db): Promi
       inputMethod: 'email_sync',
       reviewStatus: 'needs_review',
       reviewReason:
-        'Booking MAR99214 cancelled — confirm if $549.00 was fully refunded or had a fee.',
+        'Booking MAR99214 cancelled - confirm if $549.00 was fully refunded or had a fee.',
       notes: 'Pending cancellation reconciliation',
       createdAt: ts,
       updatedAt: ts,
